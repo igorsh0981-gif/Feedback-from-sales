@@ -5,12 +5,17 @@
 - Перед обновлением строки её номер ищется по ключевому столбцу листа, поэтому ручная
   сортировка или вставка строк в таблице не приводит к записи «не в ту строку».
 - Если запись не удалась, изменения остаются в очереди и уйдут при следующей фиксации.
+- Журнал (если задан путь): несохранённые изменения после каждой попытки записи сохраняются на диск
+  и при запуске дописываются в таблицу — перезапуск или выкладка во время сбоя ничего не стирает.
 """
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import os
 import re
+from datetime import datetime, timezone
 from typing import Iterable
 
 from ..constants import COMMIT_ORDER, DEFAULT_SETTINGS, SCHEMA
@@ -22,8 +27,15 @@ _ISSUE_NUM_RE = re.compile(r"(\d+)$")
 
 
 class Repo:
-    def __init__(self, backend: Backend):
+    def __init__(self, backend: Backend, journal_path: str = ""):
         self.backend = backend
+        self.journal_path = journal_path
+        # Состояние записи — для плашки на дашборде и тревоги админу.
+        self.write_ok = True
+        self.failing_since: datetime | None = None
+        self.last_error = ""
+        self.last_ok_at: datetime | None = None
+        self.replayed = 0
         self.headers: dict[str, list[str]] = {}
         self.tables: dict[str, dict[str, dict]] = {tab: {} for tab in SCHEMA}
         self._new: dict[str, list[str]] = {tab: [] for tab in SCHEMA}
@@ -35,6 +47,7 @@ class Repo:
     async def init(self) -> None:
         await asyncio.to_thread(self.backend.ensure_tabs, {t: SCHEMA[t]["cols"] for t in SCHEMA})
         await self.load()
+        self.replayed = self._replay_journal()
         for key, value in DEFAULT_SETTINGS.items():
             if not self.get("Settings", key):
                 self.insert("Settings", {"key": key, "value": value})
@@ -173,8 +186,83 @@ class Repo:
             await self.load()
         return removed
 
+    # ------------------------------------------------------------------ журнал на диске
+    def _journal_rows(self) -> list[dict]:
+        rows = []
+        for tab in SCHEMA:
+            for key in self._new[tab]:
+                if key in self.tables[tab]:
+                    rows.append({"tab": tab, "key": key, "op": "new", "rec": self.tables[tab][key]})
+            for key in self._dirty[tab]:
+                if key in self.tables[tab] and key not in self._new[tab]:
+                    rows.append({"tab": tab, "key": key, "op": "dirty", "rec": self.tables[tab][key]})
+        return rows
+
+    def save_journal(self) -> None:
+        """Снимок несохранённых изменений на диск (атомарно). Пусто — файл удаляется."""
+        if not self.journal_path:
+            return
+        try:
+            rows = self._journal_rows()
+            if not rows:
+                if os.path.exists(self.journal_path):
+                    os.remove(self.journal_path)
+                return
+            os.makedirs(os.path.dirname(self.journal_path) or ".", exist_ok=True)
+            tmp = self.journal_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"version": 1, "saved_at": datetime.now(timezone.utc).isoformat(), "rows": rows}, f,
+                          ensure_ascii=False)
+            os.replace(tmp, self.journal_path)
+        except Exception:
+            log.exception("Не удалось сохранить журнал несохранённых изменений")
+
+    def _replay_journal(self) -> int:
+        """После загрузки таблицы — вернуть в очередь то, что не успело записаться до перезапуска."""
+        if not self.journal_path or not os.path.exists(self.journal_path):
+            return 0
+        try:
+            with open(self.journal_path, encoding="utf-8") as f:
+                rows = json.load(f).get("rows", [])
+        except Exception:
+            log.exception("Журнал несохранённых изменений повреждён — оставлен на диске как %s.bad", self.journal_path)
+            os.replace(self.journal_path, self.journal_path + ".bad")
+            return 0
+        n = 0
+        for row in rows:
+            tab, rec = row.get("tab"), row.get("rec") or {}
+            if tab not in SCHEMA or not isinstance(rec, dict):
+                continue
+            key = self._key(tab, rec) if SCHEMA[tab]["key"] else None
+            if key and key in self.tables[tab]:
+                keys = set(SCHEMA[tab]["key"])
+                self.update(tab, key, {k: v for k, v in rec.items() if k not in keys})
+            else:
+                self.insert(tab, rec)
+            n += 1
+        log.warning("Из журнала возвращено в очередь записи %s изменений", n)
+        return n
+
     async def commit(self) -> int:
-        """Пишет накопленные изменения. Возвращает число записанных строк."""
+        """Пишет накопленные изменения. Возвращает число записанных строк.
+        После каждой попытки обновляет журнал на диске и состояние записи."""
+        try:
+            written = await self._commit()
+        except Exception as exc:
+            if self.write_ok or self.failing_since is None:
+                self.failing_since = datetime.now(timezone.utc)
+            self.write_ok = False
+            self.last_error = f"{type(exc).__name__}: {exc}"[:300]
+            self.save_journal()
+            raise
+        self.write_ok = True
+        self.failing_since = None
+        self.last_error = ""
+        self.last_ok_at = datetime.now(timezone.utc)
+        self.save_journal()
+        return written
+
+    async def _commit(self) -> int:
         async with self._commit_lock:
             new = {tab: list(keys) for tab, keys in self._new.items() if keys}
             dirty = {tab: set(keys) - set(new.get(tab, [])) for tab, keys in self._dirty.items() if keys}

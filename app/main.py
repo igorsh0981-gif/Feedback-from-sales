@@ -20,6 +20,7 @@ from .web.server import AppContext, Health, create_app
 
 log = logging.getLogger("focus_pulse")
 FLUSH_EVERY = 5
+WRITE_ALERT_AFTER = 120  # секунд непрерывного сбоя записи до тревоги админу
 HEARTBEAT_EVERY = 3600
 ALERT_AFTER = 3
 
@@ -129,10 +130,30 @@ class Runtime:
             except asyncio.TimeoutError:
                 pass
             if self.repo.pending_changes:
+                pending = self.repo.pending_changes
                 try:
                     await self.repo.commit()
                 except Exception:
                     log.warning("Отложенная запись не удалась — повтор через %s с", FLUSH_EVERY)
+                else:
+                    if self.write_alerted:
+                        self.write_alerted = False
+                        await self.notify_admins(f"✅ Focus Pulse: запись в Google Sheets восстановлена, дописано изменений: {pending}.")
+            await self.check_write_alert()
+
+    async def check_write_alert(self) -> None:
+        r = self.repo
+        if r.write_ok or self.write_alerted or not r.failing_since:
+            return
+        if (now() - r.failing_since).total_seconds() < WRITE_ALERT_AFTER:
+            return
+        self.write_alerted = True
+        since = r.failing_since.astimezone(now().tzinfo).strftime("%d.%m %H:%M")
+        where = "сохраняются на диск и будут дописаны после восстановления" if r.journal_path else \
+            "держатся только в памяти — перезапуск сервиса их сотрёт"
+        await self.notify_admins(
+            f"⚠️ Focus Pulse: запись в Google Sheets не проходит с {since}. Несохранённых изменений: {r.pending_changes}, "
+            f"они {where}.\nОшибка: {r.last_error}")
 
     async def heartbeat(self) -> None:
         while not self.stop.is_set():
@@ -176,8 +197,14 @@ class Runtime:
             if not cfg.sheet_id or not cfg.google_service_account_json:
                 raise SystemExit("Нужны SHEET_ID и GOOGLE_SERVICE_ACCOUNT_JSON (или DEMO_MODE=1)")
             backend = await asyncio.to_thread(SheetsBackend, cfg.sheet_id, cfg.google_service_account_json)
-        self.repo = Repo(backend)
+        import os
+
+        journal = os.getenv("JOURNAL_PATH", "").strip() or ("/data/focus_pulse_journal.json" if os.path.isdir("/data") else "")
+        if not cfg.demo_mode and not journal:
+            log.warning("Журнал несохранённых изменений выключен: нет диска /data и не задан JOURNAL_PATH")
+        self.repo = Repo(backend, "" if cfg.demo_mode else journal)
         await self.repo.init()
+        self.write_alerted = False
         if cfg.demo_mode:
             from .demo import seed_demo
 
@@ -274,6 +301,8 @@ class Runtime:
                                  "callback_query", "my_chat_member"],
             ), name="polling"))
             log.info("Бот @%s запущен", bot_username)
+            if self.repo.replayed:
+                await self.notify_admins(f"Focus Pulse: после перезапуска из журнала дописано изменений: {self.repo.replayed}.")
 
         await self.stop.wait()
         log.info("Остановка: сохраняю несохранённые изменения")

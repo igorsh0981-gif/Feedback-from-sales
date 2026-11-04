@@ -270,6 +270,8 @@ def state_payload(ctx: AppContext, admin: dict | None) -> dict:
             "health_checked_at": ctx.health.checked_at, "queued": sum(1 for m in repo.rows("Messages") if m.get("state") == MSG_QUEUED),
             "now": iso(), "login_widget": bool(ctx.bot_username and not ctx.cfg.demo_mode and os.getenv("TELEGRAM_LOGIN_WIDGET") == "1"),
             "pending_writes": repo.pending_changes,
+            "storage": {"ok": repo.write_ok, "failing_since": iso(repo.failing_since) if repo.failing_since else "",
+                        "error": repo.last_error, "journal": bool(repo.journal_path)},
         },
         "options": {
             "types": TYPES, "priorities": PRIORITIES, "platforms": PLATFORMS, "owners": OWNERS,

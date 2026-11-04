@@ -109,6 +109,11 @@ function initials(name) { return (name || '?').split(/\s+/).filter(w => /^[\p{L}
 
 function renderFrame() {
   const m = S.data.meta, me = S.data.me;
+  // Запись в таблицу не проходит — это должно быть видно сразу, а не только в логах.
+  const st = m.storage || {};
+  $('sysbanner').innerHTML = st.ok === false ? `<div class="sysbanner"><b>⚠ Изменения не записываются в Google Sheets${st.failing_since ? ' с ' + showDT(st.failing_since) : ''}.</b>
+    Несохранённых изменений: ${m.pending_writes}. ${st.journal ? 'Они хранятся на диске сервиса и будут дописаны автоматически, когда запись восстановится.' : 'Они хранятся только в памяти сервиса — не перезапускайте его до восстановления.'}
+    ${me.admin && !me.link ? `<span class="small">Ошибка: ${esc(st.error || '—')}</span>` : ''}</div>` : '';
   $('sidebottom').innerHTML = `<div class="small" style="margin-bottom:16px"><span class="dot">●</span> ${m.demo ? 'Демо-режим' : 'Рабочий режим'} · ${m.classifier === 'claude' ? 'AI: Claude' : 'AI: правила'}</div>${me.link
     ? `<span class="avatar">${esc(initials(S.actor || 'Г'))}</span><b>${esc(S.actor || 'Гость')}</b><p class="small">Редактирование по ссылке · <button class="linkbtn" onclick="openNameModal()">${S.actor ? 'Сменить имя' : 'Представиться'}</button></p>`
     : me.admin
