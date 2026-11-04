@@ -104,7 +104,14 @@ class SheetsBackend:
         self.gc = gspread.service_account_from_dict(info)
         self.sheet_id = sheet_id
         self.attempts = attempts
-        self.sh = self._retry(lambda: self.gc.open_by_key(sheet_id))
+        self.client_email = str(info.get("client_email", ""))
+        log.info("Google Sheets: сервисный аккаунт %s, таблица %s", self.client_email, sheet_id)
+        try:
+            self.sh = self._retry(lambda: self.gc.open_by_key(sheet_id))
+        except PermissionError:
+            log.error("Нет доступа к таблице %s для сервисного аккаунта %s — откройте доступ «Редактор» именно этому "
+                      "адресу в этой таблице (или проверьте SHEET_ID)", sheet_id, self.client_email)
+            raise
         self._ws: dict = {}
 
     def _worksheet(self, tab: str):
