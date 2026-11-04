@@ -226,3 +226,13 @@ async def test_login_link_confirm_page_and_forbidden_page(aiohttp_client):
     assert state["me"]["admin"] and not state["me"]["link"] and state["me"]["share"]["path"] == "/?k=abc"
     r = await client.post("/auth/link", data={"t": t}, allow_redirects=False)
     assert r.status == 403
+
+
+async def test_question_can_be_rejected(aiohttp_client):
+    client, repo = await make_client(aiohttp_client)
+    await login(client)
+    qid = next(i["issue_id"] for i in repo.rows("Issues") if i["type"] == "Вопрос" and not i.get("merged_into"))
+    r = await client.post(f"/api/issues/{qid}/save", json={"fields": {"status": "Отклонено"}}, headers=H)
+    assert r.status == 422  # без причины
+    r = await client.post(f"/api/issues/{qid}/save", json={"fields": {"status": "Отклонено", "reject_reason": "Ожидаемое поведение"}}, headers=H)
+    assert r.status == 200 and repo.get("Issues", qid)["status"] == "Отклонено"

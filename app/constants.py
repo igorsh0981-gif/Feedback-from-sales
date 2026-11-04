@@ -12,7 +12,7 @@ BOTH_PLATFORMS = "iOS и Android"
 
 BUG_STATUSES = ["Новое", "Уточнение", "Принято", "В работе", "Устранено", "Закрыто", "Отклонено"]
 WISH_STATUSES = ["Новое", "Уточнение", "Оценка", "В бэклоге", "Реализовано", "Отклонено"]
-QUESTION_STATUSES = ["Новое", "Отвечено"]
+QUESTION_STATUSES = ["Новое", "Отвечено", "Отклонено"]
 STATUSES = {
     "Баг": BUG_STATUSES,
     "Пожелание": WISH_STATUSES,
