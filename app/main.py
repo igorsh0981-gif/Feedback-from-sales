@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import os
 import signal
 import sys
 
@@ -320,8 +321,39 @@ class Runtime:
             await self.bot.session.close()
 
 
+class _SecretMask(logging.Filter):
+    """Токен бота и ключи не попадают в логи: ошибки загрузки файлов из Telegram содержат токен в адресе."""
+
+    def __init__(self, secrets_: list[str]) -> None:
+        super().__init__()
+        self.secrets = [x for x in secrets_ if len(x) >= 8]
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        text = record.getMessage()
+        if record.exc_info and not record.exc_text:
+            record.exc_text = logging.Formatter().formatException(record.exc_info)
+        hit = False
+        for sec in self.secrets:
+            if sec in text or (record.exc_text and sec in record.exc_text):
+                hit = True
+                text = text.replace(sec, "***")
+                if record.exc_text:
+                    record.exc_text = record.exc_text.replace(sec, "***")
+        if hit:
+            record.msg, record.args = text, None
+        return True
+
+
+def install_secret_mask() -> None:
+    names = ("TELEGRAM_TOKEN", "ANTHROPIC_API_KEY", "SESSION_SECRET", "VIEW_TOKEN", "JIRA_TOKEN")
+    mask = _SecretMask([os.getenv(n, "").strip() for n in names])
+    for handler in logging.getLogger().handlers:
+        handler.addFilter(mask)
+
+
 def main() -> None:
     logging.basicConfig(stream=sys.stdout, level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    install_secret_mask()
     logging.getLogger("aiogram.event").setLevel(logging.WARNING)
     cfg = load_config()
     rt = Runtime(cfg)

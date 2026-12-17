@@ -91,7 +91,9 @@ def is_admin(repo: Repo, cfg: Config, user_id: int | None, username: str | None 
     """Команды бота — только для администраторов: ADMIN_IDS, ADMIN_USERNAMES или вкладка Admins."""
     if user_id is None:
         return False
-    if username and username.lower() in cfg.admin_usernames:
+    # Имя пользователя в Telegram можно сменить и занять другим человеком, поэтому оно учитывается,
+    # только пока не задан ни один ID администратора (первичная настройка).
+    if username and username.lower() in cfg.admin_usernames and not cfg.admin_ids:
         return True
     return user_id in cfg.admin_ids or bool(repo.get("Admins", str(user_id)))
 
@@ -197,6 +199,12 @@ def build_router(repo: Repo, cfg: Config, collector: Collector, analyzer: Analyz
         chat_id = str(event.chat.id)
         by_admin = user_is_admin(repo, cfg, event.from_user)
         rec = repo.get("Chats", chat_id)
+        if not by_admin and not rec:
+            # Добавил не администратор: чат не появляется в источниках и админам ничего не приходит —
+            # иначе любой мог бы слать через бота сообщения с произвольным названием группы.
+            # Подключить такой чат можно командой /connect в самом чате.
+            log.info("Бота добавил в чат %s не администратор (%s) — чат не подключён", chat_id, event.from_user.id)
+            return
         if not rec:
             repo.insert("Chats", {"chat_id": chat_id, "title": event.chat.title or "", "default_platform": "",
                                   "active": "1" if by_admin else "0", "added_at": iso()})

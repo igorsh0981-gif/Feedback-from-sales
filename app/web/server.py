@@ -6,8 +6,11 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 import os
+import re
+import secrets
 from html import escape as html_escape
 from collections import OrderedDict
 from urllib.parse import unquote
@@ -55,7 +58,7 @@ from .accounts import (
     ROLES,
     LoginLimiter,
     accept_invite,
-    check_login,
+    check_login_async,
     create_user,
     find_invite,
     norm_login,
@@ -226,13 +229,26 @@ def is_owner(ctx: AppContext, admin: dict | None) -> bool:
     return (isinstance(uid, int) and uid in ctx.cfg.admin_ids) or (ctx.cfg.demo_mode and uid == -1)
 
 
+def _view_token(ctx: AppContext) -> str:
+    """Ключ ссылки на дашборд: перевыпущенный владельцем (вкладка Settings) или из VIEW_TOKEN."""
+    return ctx.repo.setting("view_token", "") or ctx.cfg.view_token
+
+
+def _sess_epoch(ctx: AppContext) -> str:
+    """Поколение сессий: владелец может завершить все входы разом — старые cookie перестают действовать."""
+    return ctx.repo.setting("sess_epoch", "0") or "0"
+
+
+HIDDEN_SETTINGS = {"view_token", "sess_epoch"}
+
+
 def share_link(ctx: AppContext, admin: dict | None) -> dict | None:
     """Ссылка на дашборд для рассылки участникам — видна только владельцу."""
     if not is_owner(ctx, admin):
         return None
-    query = f"/?k={ctx.cfg.view_token}" if ctx.cfg.view_token else "/"
+    query = f"/?k={_view_token(ctx)}" if _view_token(ctx) else "/"
     return {"base": ctx.cfg.dashboard_url, "path": query, "edit": ctx.cfg.open_edit,
-            "protected": bool(ctx.cfg.view_token)}
+            "protected": bool(_view_token(ctx))}
 
 
 def state_payload(ctx: AppContext, admin: dict | None) -> dict:
@@ -258,7 +274,7 @@ def state_payload(ctx: AppContext, admin: dict | None) -> dict:
         st = chat_stats.get(c["chat_id"], {"messages": 0, "last": "", "authors": set()})
         chats.append({**{k: c.get(k, "") for k in ("chat_id", "title", "default_platform", "active", "added_at", "removed_at")},
                       "messages": st["messages"], "last_message_at": st["last"], "participants": len(st["authors"])})
-    audit_rows = repo.rows("Audit")[-400:][::-1]
+    audit_rows = [dict(r) for r in repo.rows("Audit")[-400:][::-1]]
     runs = sorted(repo.rows("Runs"), key=lambda r: r.get("started_at", ""), reverse=True)[:40]
     an = ctx.analyzer
     last = an.last_run
@@ -297,7 +313,7 @@ def state_payload(ctx: AppContext, admin: dict | None) -> dict:
         "participants": len(people),
         "admins": [{"telegram_id": a.get("telegram_id"), "name": a.get("name")} for a in repo.rows("Admins")]
         + [{"telegram_id": str(i), "name": "из ADMIN_IDS"} for i in sorted(ctx.cfg.admin_ids)],
-        "settings": {s["key"]: s["value"] for s in repo.rows("Settings")},
+        "settings": {s["key"]: s["value"] for s in repo.rows("Settings") if s["key"] not in HIDDEN_SETTINGS},
         "issues": issues,
         "messages": msgs,
         "runs": runs,
@@ -312,14 +328,22 @@ def _session(request: web.Request) -> dict | None:
     data = read_session(ctx.cfg.session_secret, request.cookies.get(SESSION_COOKIE))
     if not data:
         return None
+    if str(data.get("ep", "0")) != _sess_epoch(ctx):
+        return None  # владелец завершил все сеансы
     uid = data.get("uid")
+    if isinstance(uid, int):
+        if uid == -1:
+            return data if ctx.cfg.demo_mode else None  # демо-вход только в демо-режиме
+        if uid < 0 or (ctx.is_admin and not ctx.is_admin(uid)):
+            return None  # админа убрали из списка — сессия больше не действует
+        return data
     if isinstance(uid, str) and uid.startswith("u:"):
         rec = ctx.repo.get("Users", uid[2:])
         if not rec or rec.get("status") != "active" or str(rec.get("pv")) != str(data.get("pv")):
             return None
         return {**data, "account": True, "login": rec.get("login", ""), "name": rec.get("name", ""),
                 "role": rec.get("role", "user")}
-    return data
+    return None
 
 
 def _admin(request: web.Request) -> dict | None:
@@ -339,6 +363,13 @@ def _admin(request: web.Request) -> dict | None:
     return data
 
 
+_LOGIN_SUFFIX = re.compile(r"\s*\([^()]*\)\s*$")
+
+
+def _hide_login(actor: str) -> str:
+    return _LOGIN_SUFFIX.sub("", actor) or actor
+
+
 def _actor(admin: dict) -> str:
     if admin.get("account"):
         return f"{admin.get('name', '')} ({admin.get('login', '')})"
@@ -350,17 +381,17 @@ def _actor(admin: dict) -> str:
 @web.middleware
 async def view_guard(request: web.Request, handler):
     ctx = request.app[CTX]
-    token = ctx.cfg.view_token
+    token = _view_token(ctx)
     open_paths = ("/health", "/auth/link", "/auth/demo", "/favicon.ico", "/login", "/invite")
     if not token or request.path.startswith(open_paths):
         return await handler(request)
     expected = view_cookie_value(ctx.cfg.session_secret, token)
-    if request.cookies.get(VIEW_COOKIE) == expected or _session(request):
+    if hmac.compare_digest(request.cookies.get(VIEW_COOKIE, ""), expected) or _session(request):
         return await handler(request)
-    if request.query.get("k") == token:
-        resp = _redirect(request.path)
+    if hmac.compare_digest(request.query.get("k", ""), token):
+        resp = _redirect("/" + request.path.lstrip("/\\"))  # без «//host» — иначе редирект на чужой сайт
         resp.set_cookie(VIEW_COOKIE, expected, max_age=90 * 24 * 3600, httponly=True, samesite="Lax",
-                        secure=request.secure)
+                        secure=_secure(request))
         return resp
     if request.path.startswith("/api/"):
         raise web.HTTPForbidden(text="Нужна ссылка на дашборд")
@@ -418,6 +449,14 @@ async def api_state(request: web.Request) -> web.Response:
         data["me"]["account"] = {"login": sess["login"], "name": sess["name"], "role": sess["role"]}
         data["me"]["name"] = sess["name"]
     data["me"]["owner"] = is_owner(ctx, admin)
+    if not admin:
+        # Наблюдателю не нужны служебные подробности: Telegram ID админов и текст ошибки хранилища.
+        data["admins"] = []
+        data["meta"]["storage"]["error"] = "ошибка записи" if data["meta"]["storage"]["error"] else ""
+    if not data["me"]["owner"]:
+        # Логины учётных записей видит только владелец: в журнале остаются имена.
+        for row in data["audit"]:
+            row["actor"] = _hide_login(row.get("actor", ""))
     if data["me"]["owner"]:
         data["users"] = [public_view(u) for u in sorted(ctx.repo.rows("Users"), key=lambda u: u.get("created_at", ""))]
     return web.json_response(data)
@@ -771,13 +810,14 @@ def _redirect(location: str) -> web.Response:
 
 def _set_session(resp: web.StreamResponse, ctx: AppContext, uid: int | str, name: str, secure: bool,
                  extra: dict | None = None) -> None:
+    extra = {**(extra or {}), "ep": _sess_epoch(ctx)}
     resp.set_cookie(SESSION_COOKIE, sign_session(ctx.cfg.session_secret, uid, name, extra=extra), max_age=7 * 24 * 3600,
                     httponly=True, samesite="Lax", secure=secure)
 
 
 def _set_view_cookie(resp: web.StreamResponse, ctx: AppContext, secure: bool) -> None:
-    if ctx.cfg.view_token:
-        resp.set_cookie(VIEW_COOKIE, view_cookie_value(ctx.cfg.session_secret, ctx.cfg.view_token),
+    if _view_token(ctx):
+        resp.set_cookie(VIEW_COOKIE, view_cookie_value(ctx.cfg.session_secret, _view_token(ctx)),
                         max_age=90 * 24 * 3600, httponly=True, samesite="Lax", secure=secure)
 
 
@@ -821,10 +861,10 @@ async def auth_link(request: web.Request) -> web.Response:
                      "<p style='color:#78817b;font-size:13px'>Вход сохранится в этом браузере на 7 дней. "
                      "Если страница открылась внутри Telegram, сначала откройте её в обычном браузере (⋯ → «Открыть в браузере»).</p>")
     resp = _redirect("/")
-    _set_session(resp, ctx, uid, name, request.secure)
-    if ctx.cfg.view_token:
-        resp.set_cookie(VIEW_COOKIE, view_cookie_value(ctx.cfg.session_secret, ctx.cfg.view_token),
-                        max_age=90 * 24 * 3600, httponly=True, samesite="Lax", secure=request.secure)
+    _set_session(resp, ctx, uid, name, _secure(request))
+    if _view_token(ctx):
+        resp.set_cookie(VIEW_COOKIE, view_cookie_value(ctx.cfg.session_secret, _view_token(ctx)),
+                        max_age=90 * 24 * 3600, httponly=True, samesite="Lax", secure=_secure(request))
     audit(ctx.repo, f"{name} ({uid})", "Дашборд", "Вход", "", "по ссылке из бота")
     return resp
 
@@ -839,7 +879,7 @@ async def auth_telegram(request: web.Request) -> web.Response:
         return _json_error(["Этот аккаунт Telegram не входит в список администраторов"], 403)
     name = " ".join(x for x in [data.get("first_name", ""), data.get("last_name", "")] if x) or str(uid)
     resp = web.json_response({"ok": True})
-    _set_session(resp, ctx, uid, name, request.secure)
+    _set_session(resp, ctx, uid, name, _secure(request))
     audit(ctx.repo, f"{name} ({uid})", "Дашборд", "Вход", "", "Telegram Login")
     return resp
 
@@ -864,7 +904,17 @@ def _login_page(ctx: AppContext, error: str = "", login: str = "", status: int =
 
 
 def _client_ip(request: web.Request) -> str:
-    return (request.headers.get("X-Forwarded-For", "").split(",")[0].strip() or request.remote or "")
+    """IP клиента за прокси Railway: последнее значение X-Forwarded-For дописал сам прокси,
+    первые клиент может подставить сам — по ним ограничение попыток обходилось бы."""
+    xff = [p.strip() for p in request.headers.get("X-Forwarded-For", "").split(",") if p.strip()]
+    return xff[-1] if xff else (request.remote or "")
+
+
+def _secure(request: web.Request) -> bool:
+    """HTTPS за прокси: сам сервис получает HTTP, поэтому смотрим заголовок прокси и адрес дашборда."""
+    ctx = request.app[CTX]
+    return (request.secure or request.headers.get("X-Forwarded-Proto", "").lower() == "https"
+            or ctx.cfg.dashboard_url.startswith("https://"))
 
 
 async def auth_login(request: web.Request) -> web.Response:
@@ -875,16 +925,18 @@ async def auth_login(request: web.Request) -> web.Response:
         return _login_page(ctx)
     form = await request.post()
     login, password = norm_login(str(form.get("login", ""))), str(form.get("password", ""))
-    keys = (f"login:{login}", f"ip:{_client_ip(request)}")
-    if ctx.limiter.blocked(*keys):
+    ip = _client_ip(request)
+    # Блок по паре «логин + IP» и по IP в целом: чужие неудачные попытки с другого адреса не запирают владельца логина.
+    keys = (f"pair:{login}|{ip}", f"ip:{ip}")
+    if ctx.limiter.blocked(f"pair:{login}|{ip}") or ctx.limiter.blocked_ip(f"ip:{ip}"):
         return _login_page(ctx, "Слишком много неудачных попыток. Подождите 15 минут.", login, 429)
-    rec = check_login(ctx.repo, login, password)
+    rec = await check_login_async(ctx.repo, login, password)
     if not rec:
         ctx.limiter.fail(*keys)
         return _login_page(ctx, "Неверный логин или пароль.", login, 401)
-    ctx.limiter.clear(f"login:{login}")
+    ctx.limiter.clear(f"pair:{login}|{ip}")
     resp = _redirect("/")
-    _set_session(resp, ctx, f"u:{rec['user_id']}", rec.get("name", ""), request.secure, {"pv": str(rec.get("pv", "1"))})
+    _set_session(resp, ctx, f"u:{rec['user_id']}", rec.get("name", ""), _secure(request), {"pv": str(rec.get("pv", "1"))})
     audit(ctx.repo, f"{rec.get('name', '')} ({rec.get('login', '')})", "Дашборд", "Вход", "", "логин и пароль")
     await ctx.repo.commit()
     return resp
@@ -912,7 +964,7 @@ async def auth_invite(request: web.Request) -> web.Response:
                          "<p>Попросите администратора прислать новую.</p>", 403)
         return _invite_page(rec, token, exc.args[0], 422)
     resp = _redirect("/")
-    _set_session(resp, ctx, f"u:{rec['user_id']}", rec.get("name", ""), request.secure, {"pv": str(rec.get("pv", "1"))})
+    _set_session(resp, ctx, f"u:{rec['user_id']}", rec.get("name", ""), _secure(request), {"pv": str(rec.get("pv", "1"))})
     audit(ctx.repo, f"{rec.get('name', '')} ({rec.get('login', '')})", f"Пользователь {rec['user_id']}", "Пароль задан", "", "по приглашению")
     await ctx.repo.commit()
     return resp
@@ -941,6 +993,29 @@ def _require_owner(request: web.Request) -> dict:
 def _invite_url(ctx: AppContext, request: web.Request, token: str) -> str:
     base = ctx.cfg.dashboard_url or f"{request.scheme}://{request.host}"
     return f"{base}/invite?t={token}"
+
+
+async def api_link_rotate(request: web.Request) -> web.Response:
+    """Перевыпустить ссылку на дашборд: старая ссылка и выданный по ней доступ перестают работать."""
+    ctx = request.app[CTX]
+    admin = _require_owner(request)
+    ctx.repo.set_setting("view_token", secrets.token_urlsafe(18))
+    audit(ctx.repo, _actor(admin), "Дашборд", "Ссылка перевыпущена", "", "")
+    await ctx.repo.commit()
+    resp = web.json_response({"ok": True, "share": share_link(ctx, admin)})
+    return resp
+
+
+async def api_sessions_revoke(request: web.Request) -> web.Response:
+    """Завершить все входы (учётные записи, вход через бота) — кроме текущего сеанса владельца."""
+    ctx = request.app[CTX]
+    admin = _require_owner(request)
+    ctx.repo.set_setting("sess_epoch", secrets.token_hex(4))
+    audit(ctx.repo, _actor(admin), "Дашборд", "Все сеансы завершены", "", "")
+    await ctx.repo.commit()
+    resp = web.json_response({"ok": True})
+    _set_session(resp, ctx, admin["uid"], admin.get("name", ""), _secure(request))
+    return resp
 
 
 async def api_users_create(request: web.Request) -> web.Response:
@@ -987,12 +1062,47 @@ async def api_users_action(request: web.Request) -> web.Response:
     raise web.HTTPNotFound()
 
 
+def _user_history(ctx: AppContext, user_id: str) -> tuple[dict, list[dict]]:
+    """Действия пользователя из журнала: автор записан как «Имя (логин)». Логин можно занять заново после
+    удаления, поэтому берём только записи не раньше создания учётной записи. «owner» — действия владельца."""
+    audit_rows = ctx.repo.rows("Audit")
+    if user_id == "owner":
+        marks = tuple(f"({i})" for i in ctx.cfg.admin_ids) or ("(-1)",)
+        who = {"name": "Владелец", "login": "Telegram", "role": "owner"}
+        rows = [a for a in audit_rows if a.get("actor", "").endswith(marks)]
+    else:
+        rec = ctx.repo.get("Users", user_id)
+        if not rec:
+            raise web.HTTPNotFound(text="Пользователь не найден")
+        who = public_view(rec)
+        mark, since, obj = f"({rec.get('login', '')})", rec.get("created_at", ""), f"Пользователь {user_id}"
+        rows = [a for a in audit_rows if a.get("ts", "") >= since
+                and (a.get("actor", "").endswith(mark) or a.get("object_id") == obj)]
+    rows = sorted(rows, key=lambda a: a.get("ts", ""), reverse=True)
+    own = [a for a in rows if a.get("object_id") != f"Пользователь {user_id}" or a.get("field") == "Пароль задан"]
+    summary = {
+        "actions": sum(1 for a in own if a.get("field") != "Вход"),
+        "logins": sum(1 for a in own if a.get("field") == "Вход"),
+        "issues": len({a["object_id"] for a in own if a.get("object_id", "").startswith("FP-")}),
+        "last": own[0]["ts"] if own else "",
+    }
+    return {**who, "summary": summary}, rows[:1000]
+
+
+async def api_user_history(request: web.Request) -> web.Response:
+    _require_owner(request)
+    ctx = request.app[CTX]
+    who, rows = _user_history(ctx, request.match_info["user_id"])
+    return web.json_response({"user": who, "rows": [{k: a.get(k, "") for k in ("ts", "actor", "object_id", "field", "old", "new")}
+                                                    for a in rows]})
+
+
 async def auth_demo(request: web.Request) -> web.Response:
     ctx = request.app[CTX]
     if not ctx.cfg.demo_mode:
         raise web.HTTPNotFound()
     resp = _redirect("/")
-    _set_session(resp, ctx, -1, "Демо-администратор", request.secure)
+    _set_session(resp, ctx, -1, "Демо-администратор", _secure(request))
     return resp
 
 
@@ -1000,6 +1110,54 @@ async def auth_logout(request: web.Request) -> web.Response:
     resp = web.json_response({"ok": True})
     resp.del_cookie(SESSION_COOKIE)
     return resp
+
+
+_CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline' https://telegram.org; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src https://oauth.telegram.org; "
+        "frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
+
+
+@web.middleware
+async def security_headers(request: web.Request, handler):
+    """Защитные заголовки: CSP (чужие скрипты и отправка данных на чужие сайты запрещены), запрет фреймов,
+    Referer не уходит на чужие сайты (в адресах бывают токены приглашений), HSTS; ответы API не кэшируются."""
+    try:
+        resp = await handler(request)
+    except web.HTTPException as exc:
+        resp = exc
+    h = resp.headers
+    h.setdefault("Content-Security-Policy", _CSP)
+    h.setdefault("X-Frame-Options", "DENY")
+    h.setdefault("X-Content-Type-Options", "nosniff")
+    h.setdefault("Referrer-Policy", "same-origin")
+    h.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
+    if _secure(request):
+        h.setdefault("Strict-Transport-Security", "max-age=31536000")
+    if request.path.startswith(("/api/", "/auth/", "/login", "/invite")) and not request.path.startswith("/api/image"):
+        h["Cache-Control"] = "no-store"
+    if isinstance(resp, web.HTTPException):
+        raise resp
+    return resp
+
+
+@web.middleware
+async def same_origin(request: web.Request, handler):
+    """Изменяющие запросы (API и формы входа) — только со страниц самого дашборда."""
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        origin = request.headers.get("Origin", "")
+        if origin == "null":
+            raise web.HTTPForbidden(text="Запрос отклонён")
+        if origin:
+            from urllib.parse import urlsplit
+            allowed = {request.host}
+            dash = request.app[CTX].cfg.dashboard_url
+            if dash:
+                allowed.add(urlsplit(dash).netloc)
+            if urlsplit(origin).netloc not in allowed:
+                raise web.HTTPForbidden(text="Запрос с чужого сайта отклонён")
+        elif request.headers.get("Sec-Fetch-Site", "") in ("cross-site", "same-site"):
+            raise web.HTTPForbidden(text="Запрос с чужого сайта отклонён")
+    return await handler(request)
 
 
 @web.middleware
@@ -1026,7 +1184,7 @@ async def stale_client(request: web.Request, handler):
 
 
 def create_app(ctx: AppContext) -> web.Application:
-    app = web.Application(middlewares=[no_stale_static, view_guard, csrf_guard, stale_client],
+    app = web.Application(middlewares=[security_headers, same_origin, no_stale_static, view_guard, csrf_guard, stale_client],
                           client_max_size=2 * 1024 * 1024)
     app[CTX] = ctx
     app.router.add_get("/", index)
@@ -1058,6 +1216,9 @@ def create_app(ctx: AppContext) -> web.Application:
     app.router.add_get("/invite", auth_invite)
     app.router.add_post("/invite", auth_invite)
     app.router.add_post("/api/users", api_users_create)
+    app.router.add_post("/api/link/rotate", api_link_rotate)
+    app.router.add_post("/api/sessions/revoke", api_sessions_revoke)
+    app.router.add_get("/api/users/{user_id}/history", api_user_history)
     app.router.add_post("/api/users/{user_id}/{action:reset|role|delete}", api_users_action)
     app.router.add_static("/static/", STATIC, show_index=False)
     return app

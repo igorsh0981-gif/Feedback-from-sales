@@ -130,7 +130,7 @@ async def test_chat_auto_connected_when_admin_adds_bot():
     await dp.feed_update(bot, added(1, -100777, ADMIN))
     await dp.feed_update(bot, added(2, -100888, USER))
     assert repo.get("Chats", "-100777")["active"] == "1"
-    assert repo.get("Chats", "-100888")["active"] == "0"
+    assert repo.get("Chats", "-100888") is None  # добавил не админ — чат не появляется, админам ничего не шлётся
     await dp.feed_update(bot, upd(3, -100777, "supergroup", USER, "Не открывается вклад"))
     assert repo.get("Messages", "-100777:3")
 

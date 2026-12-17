@@ -22,6 +22,8 @@ const PALETTE = ['#286546', '#90ae79', '#d7b769', '#638fa5', '#9c88ad', '#cc886c
 // ---------------------------------------------------------------- утилиты
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const attr = esc;
+// Значение для JS-строки внутри HTML-атрибута (onclick="f(${js(x)})"): сначала JSON, потом HTML-экранирование.
+const js = v => attr(JSON.stringify(String(v ?? '')));
 const $ = id => document.getElementById(id);
 const day = iso => (iso || '').slice(0, 10);
 const showDate = d => d ? d.slice(0, 10).split('-').reverse().join('.') : 'Не задан';
@@ -102,7 +104,7 @@ function go(v, keepFilters = false) {
 function renderNav() {
   const review = S.data.issues.filter(i => i.review).length;
   const pending = S.data.messages.filter(m => m.state === 'На проверке').length;
-  $('nav').innerHTML = VIEWS.map(([icon, v]) => `<button class="${S.view === v ? 'active' : ''}" onclick="go('${v}')"><span class="navicon">${icon}</span>${v}${v === 'На утверждение' && review ? `<span class="count">${review}</span>` : ''}${v === 'Фильтрация чата' && pending ? `<span class="count">${pending}</span>` : ''}</button>`).join('');
+  $('nav').innerHTML = VIEWS.map(([icon, v]) => `<button class="${S.view === v ? 'active' : ''}" onclick="go(${js(v)})"><span class="navicon">${icon}</span>${v}${v === 'На утверждение' && review ? `<span class="count">${review}</span>` : ''}${v === 'Фильтрация чата' && pending ? `<span class="count">${pending}</span>` : ''}</button>`).join('');
 }
 
 function initials(name) { return (name || '?').split(/\s+/).filter(w => /^[\p{L}\d]/u.test(w)).slice(0, 2).map(w => w[0]).join('').toUpperCase(); }
@@ -317,7 +319,7 @@ function periodPanel() {
   const reviewView = S.view === 'На утверждение';
   const ops = uniq(S.data.operations.filter(x => !F.section || x.section === F.section).filter(x => !x.merged_into).map(x => x.operation)).sort();
   const statuses = uniq([...(F.type ? o.statuses[F.type] : Object.values(o.statuses).flat())]);
-  const sel = (key, label, values, all, labels) => `<label>${label}<select aria-label="${label}" onchange="setF('${key}',this.value)"><option value="">${all}</option>${opts(values, F[key], labels)}</select></label>`;
+  const sel = (key, label, values, all, labels) => `<label>${label}<select aria-label="${label}" onchange="setF(${js(key)},this.value)"><option value="">${all}</option>${opts(values, F[key], labels)}</select></label>`;
   return `<section class="periodpanel" aria-label="Период и фильтры">
     ${reviewView ? '<div class="periodnote" style="margin:0 0 10px">Очередь утверждения показывает все новые обращения независимо от периода · сначала с низкой уверенностью AI. Обращения из очереди уже видны в своих разделах.</div>' : `<div class="periodrow"><label>Дата с<input id="periodFrom" type="date" value="${F.from}"></label><label>Дата по<input id="periodTo" type="date" value="${F.to}"></label><button class="primary" onclick="applyPeriod()">Показать период</button><button onclick="movePeriod(-1)" aria-label="Предыдущий период">←</button><button onclick="movePeriod(1)" aria-label="Следующий период">→</button><span class="periodnote">По дате выявления · включая обе границы</span></div>
     <div class="quickdates"><button onclick="quickPeriod('today')">Сегодня</button><button onclick="quickPeriod('week')">7 дней</button><button onclick="quickPeriod('month')">30 дней</button><button onclick="quickPeriod('all')">Все даты</button><button onclick="resetFilters()">Сбросить фильтры</button></div>
@@ -353,12 +355,12 @@ function filterChips() {
   const list = activeFilters();
   if (!list.length) return '';
   const hidden = hiddenByFilters();
-  return `<div class="filterchips"><span class="small">Включены фильтры:</span>${list.map(([k, label, v]) => `<button class="chip" onclick="clearFilter('${k}')" title="Снять фильтр">${esc(label)}: <b>${esc(v)}</b> ✕</button>`).join('')}<button class="linkbtn" onclick="clearAllFilters()">Снять все</button>${hidden ? `<span class="hiddencount">Скрыто фильтрами: ${hidden} ${plural(hidden, 'обращение', 'обращения', 'обращений')}</span>` : ''}</div>`;
+  return `<div class="filterchips"><span class="small">Включены фильтры:</span>${list.map(([k, label, v]) => `<button class="chip" onclick="clearFilter(${js(k)})" title="Снять фильтр">${esc(label)}: <b>${esc(v)}</b> ✕</button>`).join('')}<button class="linkbtn" onclick="clearAllFilters()">Снять все</button>${hidden ? `<span class="hiddencount">Скрыто фильтрами: ${hidden} ${plural(hidden, 'обращение', 'обращения', 'обращений')}</span>` : ''}</div>`;
 }
 
 function scopeStrip(a) {
   const n = (f) => a.filter(f).length;
-  const b = (k, label) => `<button class="${F.exec === k ? 'active' : ''}" onclick="setF('exec', F.exec==='${k}'?'':'${k}')">${label}</button>`;
+  const b = (k, label) => `<button class="${F.exec === k ? 'active' : ''}" onclick="setF('exec', F.exec===${js(k)}?'':${js(k)})">${label}</button>`;
   return `<div class="v2-strip" data-scope-summary><b>Исполнение</b>${b('late', `${n(i => i.overdue)} просрочено`)}${b('open', `${n(i => !TERMINAL.includes(i.status))} открыто`)}${b('done', `${n(i => RESOLVED.includes(i.status))} устранено / реализовано`)}${b('related', `${n(i => i.related.length)} со связанной историей`)}${n(i => i.screen_unverified) ? b('unverified', `${n(i => i.screen_unverified)} со скрином «не проверен»`) : ''}</div>`;
 }
 
@@ -411,7 +413,7 @@ function chart() {
   const active = F[G.key];
   S.series = series;
   return `<section class="panel" style="margin:20px 0"><div class="panelhead"><div><h2>Обращения по дням</h2><p class="chartsummary"><strong>${data.length}</strong> ${plural(data.length, 'обращение', 'обращения', 'обращений')} · ${showDate(F.from)} — ${showDate(F.to)}${active ? ' · ' + esc(active) : ''}</p></div><label class="small">Разбивка <select aria-label="Разбивка графика" onchange="setF('group',this.value)">${opts(Object.keys(CHART_GROUPS), F.group, Object.values(CHART_GROUPS).map(g => g.label))}</select></label></div>
-  <div class="chartscroll"><div class="dailychart" style="min-width:${Math.max(360, days.length * 51)}px">${bins.map(b => `<button class="daybutton ${F.drill === b.date ? 'picked' : ''}" aria-label="${showDate(b.date)}: ${b.total}" aria-pressed="${F.drill === b.date}" onclick="selectDay('${b.date}')" title="${showDate(b.date)} · ${series.map((s, j) => s + ': ' + b.counts[j]).join('; ') || 'Нет обращений'}"><span class="daytotal">${b.total}</span>${F.group !== 'exec' && b.done ? `<span class="daydone" title="Устранено / реализовано">✓ ${b.done}</span>` : ''}<span class="daystack">${b.counts.map((n, j) => n ? `<span class="segment" style="height:${n / max * 165}px;background:${G.color(series[j])}"></span>` : '').join('')}</span><span class="daydate">${showDate(b.date).slice(0, 5)}</span></button>`).join('')}</div></div>
+  <div class="chartscroll"><div class="dailychart" style="min-width:${Math.max(360, days.length * 51)}px">${bins.map(b => `<button class="daybutton ${F.drill === b.date ? 'picked' : ''}" aria-label="${showDate(b.date)}: ${b.total}" aria-pressed="${F.drill === b.date}" onclick="selectDay(${js(b.date)})" title="${showDate(b.date)} · ${series.map((s, j) => s + ': ' + b.counts[j]).join('; ') || 'Нет обращений'}"><span class="daytotal">${b.total}</span>${F.group !== 'exec' && b.done ? `<span class="daydone" title="Устранено / реализовано">✓ ${b.done}</span>` : ''}<span class="daystack">${b.counts.map((n, j) => n ? `<span class="segment" style="height:${n / max * 165}px;background:${G.color(series[j])}"></span>` : '').join('')}</span><span class="daydate">${showDate(b.date).slice(0, 5)}</span></button>`).join('')}</div></div>
   <div class="chartlegend">${series.map((s, k) => `<button class="${active === s ? 'active' : ''}" onclick="filterSeries(${k})"><i style="background:${G.color(s)}"></i>${esc(s)} · ${data.filter(i => field(i) === s).length}</button>`).join('')}</div>
   <p class="chart-hint">Уникальные обращения по дате выявления, а не сообщения. Нажмите столбец — обращения за день; легенду — фильтр ${G.hint}.${F.group !== 'exec' ? ' ✓ над столбцом — сколько из них устранено или реализовано.' : ''}${!data.length ? ' <b>За период и фильтры обращений нет.</b>' : ''}</p></section>`;
 }
@@ -434,14 +436,14 @@ function rows() {
   if (!list.length) return '<tr><td colspan="7" class="empty">Нет обращений по выбранным фильтрам.</td></tr>';
   return list.map(i => {
     const r = i.reporters[0];
-    return `<tr data-id="${attr(i.issue_id)}" tabindex="0" onclick="openDetail('${attr(i.issue_id)}')" onkeydown="if(event.key==='Enter'&&event.target===this)openDetail('${attr(i.issue_id)}')">
+    return `<tr data-id="${attr(i.issue_id)}" tabindex="0" onclick="openDetail(${js(i.issue_id)})" onkeydown="if(event.key==='Enter'&&event.target===this)openDetail(${js(i.issue_id)})">
     <td class="authorcell"><b>${esc(r?.name || '—')}</b><small>${r?.username ? '@' + esc(r.username) : 'Username не указан'}</small>${i.reporters.length > 1 ? `<small>+ ${i.reporters.length - 1} ${plural(i.reporters.length - 1, 'участник', 'участника', 'участников')}</small>` : ''}</td>
     <td class="datecell">${showDate(i.created_at)} ${showTime(i.created_at)}<br><span class="badge platformbadge">${esc(i.platform || 'Не указана')}</span></td>
     <td class="titlecell"><span class="id">${esc(i.issue_id)} · ${esc(i.section)}${i.operation ? ' / ' + esc(i.operation) : ''}</span><b>${esc(i.title)}</b><span class="small">${esc(i.app_version || 'версия не указана')} · ${esc(i.owner)} · ${i.participant_count} участн. / ${i.msg_count} сообщ.</span>${i.related.length ? `<div class="relatednotice">↶ ${i.related.map(r => `${esc(r.relation)}: ${esc(r.issue_id)}`).join(', ')}</div>` : ''}${S.view === 'На утверждение' && i.type_ai ? `<div class="small" style="margin-top:4px">Уверенность AI: ${Math.round(i.confidence * 100)}%</div>` : ''}</td>
     <td>${badge(i.type)}<div style="margin-top:7px">${statusBadge(i)}</div><div class="small ${i.priority === 'Критичный' ? 'critical' : ''}" style="margin-top:6px">${i.priority === 'Критичный' ? '● ' : ''}${esc(i.priority)}</div></td>
     <td>${sources(i)}</td>
     <td>${deadline(i)}</td>
-    <td>${i.type !== 'Вопрос' ? `<button class="taskbutton" onclick="event.stopPropagation();openTask('${attr(i.issue_id)}')">▤ ${taskLabel(i)}</button>` : '<span class="small">В Jira не уходит</span>'}${i.jira_key ? `<div class="small" style="margin-top:6px">${esc(i.jira_key)}</div>` : ''}</td></tr>`;
+    <td>${i.type !== 'Вопрос' ? `<button class="taskbutton" onclick="event.stopPropagation();openTask(${js(i.issue_id)})">▤ ${taskLabel(i)}</button>` : '<span class="small">В Jira не уходит</span>'}${i.jira_key ? `<div class="small" style="margin-top:6px">${esc(i.jira_key)}</div>` : ''}</td></tr>`;
   }).join('');
 }
 
@@ -490,7 +492,7 @@ function screenThumbs(d) {
   const out = [];
   for (const m of d.messages) {
     for (const s of m.screens) {
-      if (s.status === 'ok') out.push(`<button class="attachment-thumb" onclick="viewImage('${attr(m.msg_id)}',${s.idx})"><img loading="lazy" src="/api/image/${encodeURIComponent(m.msg_id)}/${s.idx}" alt="Скриншот к ${attr(d.issue.issue_id)}"><small>⤢ Обезличенный скрин${s.masked ? ' · скрыто: ' + esc(s.masked) : ''}<br>${esc(m.author)} · ${showTime(m.sent_at)}</small></button>`);
+      if (s.status === 'ok') out.push(`<button class="attachment-thumb" onclick="viewImage(${js(m.msg_id)},${s.idx})"><img loading="lazy" src="/api/image/${encodeURIComponent(m.msg_id)}/${s.idx}" alt="Скриншот к ${attr(d.issue.issue_id)}"><small>⤢ Обезличенный скрин${s.masked ? ' · скрыто: ' + esc(s.masked) : ''}<br>${esc(m.author)} · ${showTime(m.sent_at)}</small></button>`);
       else out.push(`<div class="screen-ph"><b>${s.status === 'pending' ? 'Скрин обрабатывается' : 'Скрин не проверен'}</b><p>${esc(s.reason || '')}</p>${m.link ? `<a href="${attr(m.link)}" target="_blank" rel="noopener">Открыть оригинал в чате ↗</a>` : ''}</div>`);
     }
   }
@@ -511,7 +513,7 @@ function messagesBlock(d) {
   const iid = d.issue.issue_id;
   const own = d.messages.filter(m => m.issue_id === iid || (m.also || []).includes(iid));
   const canSplit = isAdmin() && !d.issue.merged_into && own.length > 1;
-  return d.messages.map(m => `<div class="quote"><span class="small">${esc(m.author)} · ${showDT(m.sent_at)} · ${esc(m.chat)}${m.edited ? ' · изменено' : ''}</span><p>${esc(m.text || (m.kind === 'photo' ? '(скриншот без подписи)' : '(без текста)'))}</p><span class="small">${m.state === 'Контекст' ? 'Уточнение' : m.reason.startsWith('Старая версия') ? esc(m.reason) : 'Сигнал'}${m.app_version ? ' · версия ' + esc(m.app_version) : ''}${m.mask_summary ? ` · <span class="maskchip" title="Скрыто при обезличивании">скрыто: ${esc(m.mask_summary)}</span>` : ''}${m.link ? ` · <a href="${attr(m.link)}" target="_blank" rel="noopener">в чате ↗</a>` : ''}</span>${m.issue_id !== iid && !(m.also || []).includes(iid) ? `<div class="small">из объединённого ${esc(m.issue_id)}</div>` : ''}${canSplit && own.includes(m) ? `<div style="margin-top:8px"><button class="linkbtn" onclick="splitMessage('${attr(m.msg_id)}')">Вынести в отдельное обращение</button></div>` : ''}</div>`).join('') || '<div class="quote small">Сообщений нет.</div>';
+  return d.messages.map(m => `<div class="quote"><span class="small">${esc(m.author)} · ${showDT(m.sent_at)} · ${esc(m.chat)}${m.edited ? ' · изменено' : ''}</span><p>${esc(m.text || (m.kind === 'photo' ? '(скриншот без подписи)' : '(без текста)'))}</p><span class="small">${m.state === 'Контекст' ? 'Уточнение' : m.reason.startsWith('Старая версия') ? esc(m.reason) : 'Сигнал'}${m.app_version ? ' · версия ' + esc(m.app_version) : ''}${m.mask_summary ? ` · <span class="maskchip" title="Скрыто при обезличивании">скрыто: ${esc(m.mask_summary)}</span>` : ''}${m.link ? ` · <a href="${attr(m.link)}" target="_blank" rel="noopener">в чате ↗</a>` : ''}</span>${m.issue_id !== iid && !(m.also || []).includes(iid) ? `<div class="small">из объединённого ${esc(m.issue_id)}</div>` : ''}${canSplit && own.includes(m) ? `<div style="margin-top:8px"><button class="linkbtn" onclick="splitMessage(${js(m.msg_id)})">Вынести в отдельное обращение</button></div>` : ''}</div>`).join('') || '<div class="quote small">Сообщений нет.</div>';
 }
 async function splitMessage(msgId) {
   if (!confirm('Вынести это сообщение в новое обращение? Тип, раздел и приоритет скопируются, новое обращение попадёт на утверждение.')) return;
@@ -532,13 +534,13 @@ async function unlinkIssue(other, relation) {
 function relatedHtml(d) {
   const rel = d.issue.related;
   if (!rel.length) return '';
-  return `<div class="relatedbox"><b>↶ Связанные обращения</b><p class="small">Закрытые обращения не переоткрываются: повтор на версии ≥ исправления — регрессия, на более старой — сигнал «старая версия».</p>${rel.map(r => `<div class="relatedrow"><div><button class="relatedtitle" onclick="openDetail('${attr(r.issue_id)}')">${esc(r.issue_id)} · ${esc(r.title)}</button><p>${esc(r.status)} · выявлено ${showDate(r.created_at)}${r.resolved_at ? ' · устранено ' + showDate(r.resolved_at) : ''}</p>${r.fix_version ? `<p>Версия исправления: <b>${esc(r.fix_version)}</b></p>` : ''}${r.resolution ? `<p>${esc(r.resolution)}</p>` : ''}</div><div style="text-align:right"><span class="badge ${r.relation === 'Регрессия' ? 'bug' : r.relation === 'Объединено' ? '' : 'review'}">${esc(r.relation)}${r.direction === 'in' ? ' ←' : ''}</span>${isAdmin() ? `<div style="margin-top:8px"><button class="linkbtn" onclick="unlinkIssue('${attr(r.issue_id)}','${attr(r.relation)}')">${r.relation === 'Объединено' ? 'Разъединить' : 'Убрать связь'}</button></div>` : ''}</div></div>`).join('')}</div>`;
+  return `<div class="relatedbox"><b>↶ Связанные обращения</b><p class="small">Закрытые обращения не переоткрываются: повтор на версии ≥ исправления — регрессия, на более старой — сигнал «старая версия».</p>${rel.map(r => `<div class="relatedrow"><div><button class="relatedtitle" onclick="openDetail(${js(r.issue_id)})">${esc(r.issue_id)} · ${esc(r.title)}</button><p>${esc(r.status)} · выявлено ${showDate(r.created_at)}${r.resolved_at ? ' · устранено ' + showDate(r.resolved_at) : ''}</p>${r.fix_version ? `<p>Версия исправления: <b>${esc(r.fix_version)}</b></p>` : ''}${r.resolution ? `<p>${esc(r.resolution)}</p>` : ''}</div><div style="text-align:right"><span class="badge ${r.relation === 'Регрессия' ? 'bug' : r.relation === 'Объединено' ? '' : 'review'}">${esc(r.relation)}${r.direction === 'in' ? ' ←' : ''}</span>${isAdmin() ? `<div style="margin-top:8px"><button class="linkbtn" onclick="unlinkIssue(${js(r.issue_id)},${js(r.relation)})">${r.relation === 'Объединено' ? 'Разъединить' : 'Убрать связь'}</button></div>` : ''}</div></div>`).join('')}</div>`;
 }
 
 function aiBlock(i) {
   const changed = [];
-  if (i.type_ai && i.type_ai !== i.type) changed.push(`тип: AI «${i.type_ai}» → «${i.type}»`);
-  if (i.priority_ai && i.priority_ai !== i.priority) changed.push(`приоритет: AI «${i.priority_ai}» → «${i.priority}»`);
+  if (i.type_ai && i.type_ai !== i.type) changed.push(`тип: AI «${esc(i.type_ai)}» → «${esc(i.type)}»`);
+  if (i.priority_ai && i.priority_ai !== i.priority) changed.push(`приоритет: AI «${esc(i.priority_ai)}» → «${esc(i.priority)}»`);
   const steps = (i.steps || '').split('\n').filter(Boolean);
   return `<div class="quote"><span class="ailabel">✧ АНАЛИЗ AI${i.confidence ? ` · уверенность ${Math.round(i.confidence * 100)}%` : ''}</span><p>${esc(i.reason_ai || 'Обращение создано администратором.')}</p>
   ${i.summary ? `<p><b>Суть.</b> ${esc(i.summary)}</p>` : ''}${steps.length ? `<p><b>Шаги.</b></p><ol class="steps">${steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol>` : ''}${i.actual ? `<p><b>Факт.</b> ${esc(i.actual)}</p>` : ''}${i.expected ? `<p><b>Ожидание.</b> ${esc(i.expected)}</p>` : ''}${i.error_text ? `<p><b>Текст ошибки.</b> «${esc(i.error_text)}»</p>` : ''}
@@ -577,7 +579,7 @@ function detailForm(d) {
   ${field('Комментарий администратора', `<textarea id="dcomment" rows="2" ${dis} placeholder="Основание решения">${esc(i.comment)}</textarea>`, true)}
   <div id="detailerror" class="validation" role="alert"></div>
   ${i.accepted_by ? `<p class="small">Принял: ${esc(i.accepted_by)} · ${showDT(i.accepted_at)}</p>` : ''}
-  ${i.type !== 'Вопрос' ? `<button class="taskbutton" onclick="openTask('${attr(i.issue_id)}')">▤ ${taskLabel(i)}</button><p class="small">Текст для ручного переноса в Jira${i.jira_key ? ' · ' + esc(i.jira_key) : ''}.</p>` : ''}`;
+  ${i.type !== 'Вопрос' ? `<button class="taskbutton" onclick="openTask(${js(i.issue_id)})">▤ ${taskLabel(i)}</button><p class="small">Текст для ручного переноса в Jira${i.jira_key ? ' · ' + esc(i.jira_key) : ''}.</p>` : ''}`;
 }
 
 function renderDetail() {
@@ -587,7 +589,7 @@ function renderDetail() {
   <span class="small">${esc(i.issue_id)} · ${esc(i.section)}${i.operation ? ' / ' + esc(i.operation) : ''} · версия ${esc(i.app_version || 'не указана')}</span>
   <h2>${esc(i.title)}</h2>
   <p class="small">Выявлено ${showDT(i.created_at)} · Платформа: <b>${esc(i.platform)}</b>${i.device ? ' · ' + esc(i.device) : ''} · ${i.participant_count} ${plural(i.participant_count, 'участник', 'участника', 'участников')} · ${i.msg_count} ${plural(i.msg_count, 'сообщение', 'сообщения', 'сообщений')}</p>
-  ${badge(i.type)} ${statusBadge(i)} <span class="badge ${i.priority === 'Критичный' ? 'bug' : ''}">${esc(i.priority)}</span>${i.merged_into ? ` <span class="badge">Объединено с ${esc(i.merged_into)}</span>${isAdmin() ? ` <button class="linkbtn" onclick="unlinkIssue('${attr(i.merged_into)}','Объединено')">Отменить объединение</button>` : ''}` : ''}
+  ${badge(i.type)} ${statusBadge(i)} <span class="badge ${i.priority === 'Критичный' ? 'bug' : ''}">${esc(i.priority)}</span>${i.merged_into ? ` <span class="badge">Объединено с ${esc(i.merged_into)}</span>${isAdmin() ? ` <button class="linkbtn" onclick="unlinkIssue(${js(i.merged_into)},'Объединено')">Отменить объединение</button>` : ''}` : ''}
   <div style="margin-top:14px">${sources(i)}</div>
   <div class="detailcols"><div>${authorPanel(d)}<h3 class="subhead">Сообщения</h3>${messagesBlock(d)}<h3 class="subhead">Скриншоты</h3>${screenThumbs(d)}${relatedHtml(d)}</div>
   <div>${aiBlock(i)}${detailForm(d)}${hist ? `<h3 class="subhead">История изменений</h3>${hist}` : ''}</div></div>
@@ -614,7 +616,7 @@ function dueField(isBug, priority, keepInput = false) {
 }
 function dueHint(priority) {
   const i = S.detail.issue, sug = suggestedDue(priority);
-  const text = sug ? `По приоритету «${esc(priority)}»: ${showDate(sug)}${isAdmin() ? ` <button class="linkbtn" onclick="$('ddue').value='${sug}'">подставить</button>` : ''}`
+  const text = sug ? `По приоритету «${esc(priority)}»: ${showDate(sug)}${isAdmin() ? ` <button class="linkbtn" onclick="$('ddue').value=${js(sug)}">подставить</button>` : ''}`
     : priority === 'Низкий' ? 'Низкий приоритет — срок можно не ставить'
     : 'Средний приоритет — срок по дате ближайшего релиза (заведите релиз в настройках) или выберите дату в календаре';
   return `<div class="sugg small" id="duehint">${text}${i.due_set_by ? ` · срок поставил: ${esc(i.due_set_by)}` : ''}</div>`;
@@ -750,17 +752,17 @@ function inboxPage() {
   const admin = isAdmin();
   return `<div class="banner"><span><b>Ничего не удаляется.</b> Приветствия, реакции и организационные вопросы исключаются из реестра правилами без AI. Уточнения сохраняются в карточке, неясные сообщения проверяет администратор.</span></div>
   <section class="panel"><div class="panelhead"><h2>Сообщения из чатов</h2><select aria-label="Чат" onchange="S.inboxChat=this.value;render()"><option value="">Все чаты</option>${opts(liveChats().map(c => c.chat_id), S.inboxChat, liveChats().map(c => c.title))}</select></div>
-  <div class="chipbar">${['Все', ...MSG_STATES].map(s => `<button class="${S.inboxState === s ? 'active' : ''}" onclick="S.inboxState='${s}';render()">${s}<span class="pillcount">${s === 'Все' ? msgs.length : counts[s]}</span></button>`).join('')}</div>
-  ${list.map(m => `<div class="incoming"><div><span class="source">${esc(m.chat)}</span><span class="small"> · ${showDT(m.sent_at)}</span><div class="authormeta">Автор: ${esc(m.author)} · ID ${esc(m.author_id)}${m.app_version ? ' · версия ' + esc(m.app_version) : ''}</div><p>${esc(m.text || (m.kind === 'voice' ? '🎤 Голосовое сообщение' : m.kind === 'photo' ? '(скриншот)' : '(без текста)'))}</p>${m.screens.length ? `<div class="small">${m.screens.map(s => s.status === 'ok' ? `<button class="linkbtn" onclick="viewImage('${attr(m.msg_id)}',${s.idx})">🖼 скрин</button>` : `🖼 ${s.status === 'pending' ? 'обрабатывается' : 'не проверен'}`).join(' · ')}</div>` : ''}${m.mask_summary ? `<span class="maskchip">скрыто: ${esc(m.mask_summary)}</span>` : ''}${m.link ? ` <a class="small" href="${attr(m.link)}" target="_blank" rel="noopener">в чате ↗</a>` : ''}${m.issue_id ? `<div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">${[m.issue_id, ...(m.also || [])].map(id => `<button onclick="openDetail('${attr(id)}')">Открыть ${esc(id)} →</button>`).join('')}</div>` : ''}</div>
+  <div class="chipbar">${['Все', ...MSG_STATES].map(s => `<button class="${S.inboxState === s ? 'active' : ''}" onclick="S.inboxState=${js(s)};render()">${s}<span class="pillcount">${s === 'Все' ? msgs.length : counts[s]}</span></button>`).join('')}</div>
+  ${list.map(m => `<div class="incoming"><div><span class="source">${esc(m.chat)}</span><span class="small"> · ${showDT(m.sent_at)}</span><div class="authormeta">Автор: ${esc(m.author)} · ID ${esc(m.author_id)}${m.app_version ? ' · версия ' + esc(m.app_version) : ''}</div><p>${esc(m.text || (m.kind === 'voice' ? '🎤 Голосовое сообщение' : m.kind === 'photo' ? '(скриншот)' : '(без текста)'))}</p>${m.screens.length ? `<div class="small">${m.screens.map(s => s.status === 'ok' ? `<button class="linkbtn" onclick="viewImage(${js(m.msg_id)},${s.idx})">🖼 скрин</button>` : `🖼 ${s.status === 'pending' ? 'обрабатывается' : 'не проверен'}`).join(' · ')}</div>` : ''}${m.mask_summary ? `<span class="maskchip">скрыто: ${esc(m.mask_summary)}</span>` : ''}${m.link ? ` <a class="small" href="${attr(m.link)}" target="_blank" rel="noopener">в чате ↗</a>` : ''}${m.issue_id ? `<div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">${[m.issue_id, ...(m.also || [])].map(id => `<button onclick="openDetail(${js(id)})">Открыть ${esc(id)} →</button>`).join('')}</div>` : ''}</div>
   <div><span class="badge ${m.state === 'На проверке' ? 'review' : m.state === 'Учтено' ? 'approved' : ''}">${esc(m.state)}</span>${m.by ? `<span class="small"> · ${esc(m.by)}</span>` : ''}<p class="reasonline">${esc(m.reason)}</p>${admin ? inboxActions(m, open) : ''}</div></div>`).join('') || '<div class="empty">В этой категории нет сообщений.</div>'}
   ${list.length === 300 ? '<p class="small">Показаны последние 300 сообщений.</p>' : ''}</section>`;
 }
 function inboxActions(m, open) {
   const id = attr(m.msg_id);
   const pick = `<select id="pick-${id}"><option value="">Выберите обращение</option>${open.map(i => `<option value="${attr(i.issue_id)}">${esc(i.issue_id)} · ${esc(i.title)}</option>`).join('')}</select>`;
-  if (m.state === 'Отфильтровано') return `<div class="mini-actions"><button onclick="msgAction('${id}','reanalyze')">Вернуть в анализ</button><button onclick="msgAction('${id}','review')">На проверку</button></div>`;
-  if (m.state === 'На проверке') return `<div class="mini-actions"><button onclick="msgAction('${id}','create')">Создать обращение</button><button onclick="msgAction('${id}','reanalyze')">Повторить анализ</button></div><label class="field">Добавить к обращению${pick}</label><div class="mini-actions"><button onclick="msgAction('${id}','context')">Как уточнение</button><button onclick="msgAction('${id}','attach')">Как сигнал</button></div><label class="field">Исключить с причиной<input id="why-${id}" placeholder="Например: обсуждение не по приложению"></label><button onclick="msgAction('${id}','exclude')">Исключить</button>`;
-  if (m.state === 'Учтено' || m.state === 'Контекст') return `<div class="mini-actions"><button onclick="msgAction('${id}','review')">Отвязать и проверить</button></div>`;
+  if (m.state === 'Отфильтровано') return `<div class="mini-actions"><button onclick="msgAction(${js(id)},'reanalyze')">Вернуть в анализ</button><button onclick="msgAction(${js(id)},'review')">На проверку</button></div>`;
+  if (m.state === 'На проверке') return `<div class="mini-actions"><button onclick="msgAction(${js(id)},'create')">Создать обращение</button><button onclick="msgAction(${js(id)},'reanalyze')">Повторить анализ</button></div><label class="field">Добавить к обращению${pick}</label><div class="mini-actions"><button onclick="msgAction(${js(id)},'context')">Как уточнение</button><button onclick="msgAction(${js(id)},'attach')">Как сигнал</button></div><label class="field">Исключить с причиной<input id="why-${id}" placeholder="Например: обсуждение не по приложению"></label><button onclick="msgAction(${js(id)},'exclude')">Исключить</button>`;
+  if (m.state === 'Учтено' || m.state === 'Контекст') return `<div class="mini-actions"><button onclick="msgAction(${js(id)},'review')">Отвязать и проверить</button></div>`;
   return '';
 }
 async function msgAction(msgId, action) {
@@ -783,8 +785,8 @@ function sourcesPage() {
   <div class="grid3">${liveChats().map(c => {
     const n = S.data.issues.filter(i => i.chats.includes(c.chat_id) && !i.merged_into).length;
     return `<section class="panel chatcard"><span class="chaticon">↗</span><h2>${esc(c.title)}</h2><span class="badge ${c.active === '1' ? 'approved' : ''}">${c.active === '1' ? 'Собираем сообщения' : 'Отключён'}</span><p>Telegram · ${c.participants} ${plural(c.participants, 'автор', 'автора', 'авторов')} · ${c.messages} сообщ.<br>Последнее сообщение: ${c.last_message_at ? showDT(c.last_message_at) : '—'}<br>Платформа по умолчанию: ${esc(c.default_platform || 'не задана')}</p>
-    ${admin ? `<label class="field">Платформа по умолчанию<select onchange="chatUpdate('${attr(c.chat_id)}',{default_platform:this.value})">${opts(['', 'iOS', 'Android'], c.default_platform, ['Не задана', 'iOS', 'Android'])}</select></label><button onclick="chatUpdate('${attr(c.chat_id)}',{active:${c.active === '1' ? 'false' : 'true'}})">${c.active === '1' ? 'Отключить сбор' : 'Включить сбор'}</button>` : ''}
-    <hr style="border:0;border-top:1px solid var(--line)"><p><b style="color:var(--ink);font-size:24px">${n}</b> ${plural(n, 'обращение', 'обращения', 'обращений')}</p><button onclick="S.view='Все обращения';F.chat='${attr(c.chat_id)}';quickPeriod('all')">Посмотреть обращения →</button></section>`;
+    ${admin ? `<label class="field">Платформа по умолчанию<select onchange="chatUpdate(${js(c.chat_id)},{default_platform:this.value})">${opts(['', 'iOS', 'Android'], c.default_platform, ['Не задана', 'iOS', 'Android'])}</select></label><button onclick="chatUpdate(${js(c.chat_id)},{active:${c.active === '1' ? 'false' : 'true'}})">${c.active === '1' ? 'Отключить сбор' : 'Включить сбор'}</button>` : ''}
+    <hr style="border:0;border-top:1px solid var(--line)"><p><b style="color:var(--ink);font-size:24px">${n}</b> ${plural(n, 'обращение', 'обращения', 'обращений')}</p><button onclick="S.view='Все обращения';F.chat=${js(c.chat_id)};quickPeriod('all')">Посмотреть обращения →</button></section>`;
   }).join('')}</div>`;
 }
 async function chatUpdate(id, changes) { try { await api('POST', `/api/chats/${encodeURIComponent(id)}`, changes); await load(true); toast('Чат обновлён'); } catch (e) { toast(e.message); } }
@@ -797,13 +799,13 @@ function logPage() {
   <div class="tablewrap"><table><thead><tr><th>Начало</th><th>Запуск</th><th>Сообщений</th><th>Эпизодов</th><th>Новых</th><th>Сигналов</th><th>Отфильтровано</th><th>На проверке</th><th>Ошибок</th></tr></thead><tbody>${S.data.runs.map(r => `<tr><td>${showDT(r.started_at)}</td><td>${esc({ schedule: 'по расписанию', dashboard: 'кнопка на дашборде', telegram: 'команда /run' }[r.trigger] || r.trigger)}</td><td>${esc(r.messages)}</td><td>${esc(r.episodes)}</td><td>${esc(r.new_issues)}</td><td>${esc(r.signals)}</td><td>${esc(r.filtered)}</td><td>${esc(r.review)}</td><td class="${+r.errors ? 'critical' : ''}">${esc(r.errors)}</td></tr>`).join('') || '<tr><td colspan="9" class="empty">Запусков ещё не было.</td></tr>'}</tbody></table></div></section>
   <section class="panel" style="margin-top:20px"><div class="panelhead"><h2>Журнал изменений</h2><input style="min-width:260px" placeholder="⌕ Кто, FP-номер, поле" value="${attr(S.auditQuery)}" oninput="S.auditQuery=this.value;renderAudit()"></div><div class="tablewrap"><table><thead><tr><th>Дата и время</th><th>Кто</th><th>Объект</th><th>Поле</th><th>Было</th><th>Стало</th></tr></thead><tbody id="auditrows">${auditRows(audit)}</tbody></table></div></section>`;
 }
-function auditRows(list) { return list.map(a => `<tr><td>${showDT(a.ts)}</td><td>${esc(a.actor)}</td><td>${/^FP-/.test(a.object_id) ? `<button class="linkbtn" onclick="openDetail('${attr(a.object_id)}')">${esc(a.object_id)}</button>` : esc(a.object_id)}</td><td>${esc(a.field)}</td><td class="titlecell">${esc(a.old)}</td><td class="titlecell">${esc(a.new)}</td></tr>`).join('') || '<tr><td colspan="6" class="empty">Записей нет.</td></tr>'; }
+function auditRows(list) { return list.map(a => `<tr><td>${showDT(a.ts)}</td><td>${esc(a.actor)}</td><td>${/^FP-/.test(a.object_id) ? `<button class="linkbtn" onclick="openDetail(${js(a.object_id)})">${esc(a.object_id)}</button>` : esc(a.object_id)}</td><td>${esc(a.field)}</td><td class="titlecell">${esc(a.old)}</td><td class="titlecell">${esc(a.new)}</td></tr>`).join('') || '<tr><td colspan="6" class="empty">Записей нет.</td></tr>'; }
 function renderAudit() { const q = S.auditQuery.toLowerCase(); $('auditrows').innerHTML = auditRows(S.data.audit.filter(a => !q || `${a.actor} ${a.object_id} ${a.field} ${a.old} ${a.new}`.toLowerCase().includes(q)).slice(0, 300)); }
 
 // ---------------------------------------------------------------- настройки
 function toggle(key, label, hint) {
   const on = S.data.settings[key] === '1';
-  return `<div class="settingrow"><div><b>${label}</b><p>${hint}</p></div>${isAdmin() ? `<label class="checklabel"><input type="checkbox" ${on ? 'checked' : ''} onchange="saveSetting('${key}',this.checked)" aria-label="${label}"> ${on ? 'Включено' : 'Выключено'}</label>` : `<span class="badge ${on ? 'approved' : ''}">${on ? 'Включено' : 'Выключено'}</span>`}</div>`;
+  return `<div class="settingrow"><div><b>${label}</b><p>${hint}</p></div>${isAdmin() ? `<label class="checklabel"><input type="checkbox" ${on ? 'checked' : ''} onchange="saveSetting(${js(key)},this.checked)" aria-label="${label}"> ${on ? 'Включено' : 'Выключено'}</label>` : `<span class="badge ${on ? 'approved' : ''}">${on ? 'Включено' : 'Выключено'}</span>`}</div>`;
 }
 // Ссылка для участников — только владельцу (вход через бота).
 function shareUrl() { const s = S.data.me.share; return s ? (s.base || location.origin) + s.path : ''; }
@@ -817,8 +819,10 @@ function shareBlock() {
   const mode = s.edit ? 'По этой ссылке можно не только смотреть, но и менять обращения (имя пишется в журнал).'
     : 'По этой ссылке — только просмотр. Изменения — у админов через /login в боте.';
   return `<section class="panel settings" style="margin-bottom:20px"><h2>Прямая ссылка на дашборд</h2>
-  <p class="small">Видна только вам. Отправьте её участникам — браузер запомнит доступ на 90 дней. ${mode}${s.protected ? ' Чтобы старая ссылка перестала работать, смените VIEW_TOKEN в Railway.' : ' Внимание: VIEW_TOKEN не задан — дашборд открыт всем, кто знает адрес.'}</p>
-  <div class="sharerow"><input id="shareurl" readonly value="${attr(shareUrl())}" onclick="this.select()"><button class="primary" onclick="copyShare()">Скопировать</button></div></section>`;
+  <p class="small">Видна только вам. Отправьте её участникам — браузер запомнит доступ на 90 дней. ${mode}${s.protected ? '' : ' Внимание: VIEW_TOKEN не задан — дашборд открыт всем, кто знает адрес.'}</p>
+  <div class="sharerow"><input id="shareurl" readonly value="${attr(shareUrl())}" onclick="this.select()"><button class="primary" onclick="copyShare()">Скопировать</button></div>
+  <div class="settingrow"><div><b>Если ссылка ушла не туда</b><p>«Перевыпустить ссылку» — старая ссылка и доступ, выданный по ней, перестанут работать; новую разошлите заново. «Завершить все сеансы» — выйдут все, кто вошёл по паролю или через бота (кроме вас).</p></div>
+    <div class="mini-actions">${s.protected ? '<button onclick="rotateLink()">Перевыпустить ссылку</button>' : ''}<button class="danger" onclick="revokeSessions()">Завершить все сеансы</button></div></div></section>`;
 }
 // ---------------------------------------------------------------- пользователи (только владелец)
 const ROLE_NAMES = { admin: 'Админ — меняет обращения', user: 'Пользователь — только просмотр' };
@@ -830,19 +834,49 @@ function usersBlock() {
   if (!S.data.me.owner) return '';
   const users = S.data.users || [];
   const inv = S.lastInvite;
-  return `<section class="panel settings" style="margin-bottom:20px"><h2>Пользователи</h2>
+  return `<section class="panel settings" style="margin-bottom:20px"><div class="panelhead"><h2>Пользователи</h2><button class="linkbtn" onclick="openUserHistory('owner')">Мои действия</button></div>
   <p class="small">Заведите пользователя и отправьте ему ссылку-приглашение: по ней он сам задаст пароль и войдёт. Дальше вход — по логину и паролю на этом же адресе.
   ${S.data.me.share && S.data.me.share.edit ? '<br><b>Сейчас включена правка по прямой ссылке</b> (DASHBOARD_OPEN_EDIT): кто открыл её без логина, тоже может менять обращения. Чтобы правили только админы с паролем, удалите эту переменную в Railway.' : ''}</p>
   ${inv ? `<div class="invitebox"><b>Ссылка-приглашение для ${esc(inv.name)} (${esc(inv.login)})</b>
     <p class="small">Одноразовая, действует 7 дней. Скопируйте сейчас — повторно её не показать (можно выдать новую через «Сбросить пароль»).</p>
     <div class="sharerow"><input id="inviteurl" readonly value="${attr(inv.url)}" onclick="this.select()"><button class="primary" onclick="copyText('inviteurl')">Скопировать</button><button onclick="S.lastInvite=null;render()">Готово</button></div></div>` : ''}
   ${users.map(u => `<div class="settingrow userrow"><div><b>${esc(u.name)}</b> · <span class="mono">${esc(u.login)}</span><p>${esc(userStatus(u))}</p></div>
-    <div class="mini-actions"><select aria-label="Роль ${attr(u.login)}" onchange="setUserRole('${attr(u.user_id)}', this.value)">${opts(Object.keys(ROLE_NAMES), u.role, Object.values(ROLE_NAMES))}</select>
-    <button onclick="resetUser('${attr(u.user_id)}')">Сбросить пароль</button><button onclick="deleteUser('${attr(u.user_id)}')">Удалить</button></div></div>`).join('') || '<p class="small">Пользователей пока нет.</p>'}
+    <div class="mini-actions"><select aria-label="Роль ${attr(u.login)}" onchange="setUserRole(${js(u.user_id)}, this.value)">${opts(Object.keys(ROLE_NAMES), u.role, Object.values(ROLE_NAMES))}</select>
+    <button onclick="openUserHistory(${js(u.user_id)})">История</button><button onclick="resetUser(${js(u.user_id)})">Сбросить пароль</button><button onclick="deleteUser(${js(u.user_id)})">Удалить</button></div></div>`).join('') || '<p class="small">Пользователей пока нет.</p>'}
   <div class="periodrow" style="margin-top:14px"><label>Имя<input id="nuName" placeholder="например, Азиз Авазмухамедов"></label>
     <label>Логин<input id="nuLogin" placeholder="например, aziz" autocomplete="off"></label>
     <label>Роль<select id="nuRole">${opts(Object.keys(ROLE_NAMES), 'user', Object.values(ROLE_NAMES))}</select></label>
     <button class="primary" onclick="createUser()">Создать и получить ссылку</button></div></section>`;
+}
+// История пользователя: что делал, что менял (из журнала изменений).
+async function openUserHistory(id) {
+  try {
+    const r = await api('GET', `/api/users/${encodeURIComponent(id)}/history`);
+    S.userHistory = { ...r, query: '' };
+    $('taskmodal').hidden = false; renderUserHistory();
+  } catch (e) { toast(e.message); }
+}
+function userHistoryRows() {
+  const h = S.userHistory, q = h.query.toLowerCase();
+  return h.rows.filter(a => !q || `${a.object_id} ${a.field} ${a.old} ${a.new}`.toLowerCase().includes(q));
+}
+function renderUserHistory() {
+  const h = S.userHistory, u = h.user, s = u.summary;
+  const roleName = u.role === 'owner' ? 'владелец, вход через Telegram' : (ROLE_NAMES[u.role] || '');
+  const rows = userHistoryRows();
+  const obj = a => /^FP-/.test(a.object_id) ? `<button class="linkbtn" onclick="closeModal('taskmodal');openDetail(${js(a.object_id)})">${esc(a.object_id)}</button>` : esc(a.object_id);
+  $('taskcontent').innerHTML = `<button class="close" onclick="closeModal('taskmodal')" aria-label="Закрыть">✕</button>
+    <span class="ailabel">ИСТОРИЯ ПОЛЬЗОВАТЕЛЯ</span><h2>${esc(u.name)}${u.login && u.role !== 'owner' ? ` · <span class="mono">${esc(u.login)}</span>` : ''}</h2>
+    <p class="small">${esc(roleName)}${u.created_at ? ` · заведён ${showDT(u.created_at)}${u.created_by ? ' (' + esc(u.created_by) + ')' : ''}` : ''}</p>
+    <div class="histstats"><div><b>${s.actions}</b><span>изменений</span></div><div><b>${s.issues}</b><span>обращений затронуто</span></div><div><b>${s.logins}</b><span>входов</span></div><div><b>${s.last ? showDT(s.last) : '—'}</b><span>последняя активность</span></div></div>
+    <input id="uhq" style="width:100%;margin:12px 0" placeholder="⌕ FP-номер, поле или значение" value="${attr(h.query)}" oninput="S.userHistory.query=this.value;$('uhrows').innerHTML=userHistoryTable()">
+    <div class="tablewrap" style="max-height:52vh;overflow:auto"><table><thead><tr><th>Когда</th><th>Объект</th><th>Что</th><th>Было</th><th>Стало</th></tr></thead><tbody id="uhrows">${userHistoryTable()}</tbody></table></div>
+    <p class="small" style="margin-top:8px">Показаны действия из журнала изменений${rows.length >= 1000 ? ' (последние 1000)' : ''}. Просмотр страниц без изменений в журнал не пишется.</p>`;
+}
+function userHistoryTable() {
+  const obj = a => /^FP-/.test(a.object_id) ? `<button class="linkbtn" onclick="closeModal('taskmodal');openDetail(${js(a.object_id)})">${esc(a.object_id)}</button>` : esc(a.object_id);
+  return userHistoryRows().map(a => `<tr><td>${showDT(a.ts)}</td><td>${obj(a)}</td><td>${esc(a.field)}</td><td class="titlecell">${esc(a.old)}</td><td class="titlecell">${esc(a.new)}</td></tr>`).join('')
+    || '<tr><td colspan="5" class="empty">Действий пока нет.</td></tr>';
 }
 async function createUser() {
   const body = { name: $('nuName').value.trim(), login: $('nuLogin').value.trim(), role: $('nuRole').value };
@@ -860,6 +894,16 @@ async function resetUser(id) {
     S.lastInvite = { name: u.name, login: u.login, url: r.invite_url };
     await load(true); toast('Пароль сброшен — отправьте новую ссылку');
   } catch (e) { toast(e.message); }
+}
+async function rotateLink() {
+  if (!confirm('Перевыпустить ссылку? Старая перестанет работать у всех, кто открывал дашборд по ней (пользователи с паролем не затронуты).')) return;
+  try { await api('POST', '/api/link/rotate', {}); await load(true); toast('Новая ссылка готова — скопируйте и разошлите'); }
+  catch (e) { toast(e.message); }
+}
+async function revokeSessions() {
+  if (!confirm('Завершить все сеансы? Все, кто вошёл по паролю или через бота, должны будут войти заново. Ваш вход сохранится.')) return;
+  try { await api('POST', '/api/sessions/revoke', {}); await load(true); toast('Все сеансы завершены'); }
+  catch (e) { toast(e.message); }
 }
 async function deleteUser(id) {
   const u = (S.data.users || []).find(x => x.user_id === id);

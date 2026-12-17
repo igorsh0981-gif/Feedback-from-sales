@@ -55,13 +55,44 @@ class Config:
         return bool(self.anthropic_api_key)
 
 
+def _persistent_secret() -> str:
+    """Случайный секрет подписи сессий на постоянном диске (/data). Не выводится из токена бота:
+    утечка токена не должна позволять подделать вход владельца."""
+    path = os.getenv("SESSION_SECRET_FILE", "/data/.session_secret")
+    if not os.path.isdir(os.path.dirname(path)):
+        return ""
+    try:
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                value = f.read().strip()
+            if len(value) >= 32:
+                return value
+        import secrets
+        value = secrets.token_hex(32)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(value)
+        return value
+    except OSError:
+        return ""
+
+
 def load_config() -> Config:
     token = os.getenv("TELEGRAM_TOKEN", "").strip()
     channel = os.getenv("SERVICE_CHANNEL_ID", "").strip()
-    secret = os.getenv("SESSION_SECRET", "").strip()
+    secret = os.getenv("SESSION_SECRET", "").strip() or _persistent_secret()
+    demo = os.getenv("DEMO_MODE", "").strip().lower() in {"1", "true", "yes"} or not token
     if not secret:
-        # Стабильный секрет между перезапусками, если отдельный не задан.
-        secret = hashlib.sha256(("focus-pulse:" + (token or "demo")).encode()).hexdigest()
+        if demo:
+            # Демо без диска: стабильный секрет, чтобы вход переживал перезапуск.
+            secret = hashlib.sha256(("focus-pulse:" + (token or "demo")).encode()).hexdigest()
+        else:
+            # Нет ни SESSION_SECRET, ни диска /data: случайный секрет на время работы процесса.
+            # Входы сбросятся при перезапуске, зато подпись нельзя вычислить по токену бота.
+            import logging
+            import secrets as _secrets
+            logging.getLogger(__name__).warning("SESSION_SECRET не задан и нет диска /data — входы сбросятся при перезапуске")
+            secret = _secrets.token_hex(32)
     return Config(
         telegram_token=token,
         anthropic_api_key=os.getenv("ANTHROPIC_API_KEY", "").strip(),

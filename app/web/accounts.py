@@ -138,12 +138,32 @@ def accept_invite(repo: Repo, token: str, password: str, confirm: str) -> dict:
     return repo.get("Users", rec["user_id"])
 
 
+_DUMMY_HASH = "scrypt$14$8$1$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+
+
 def check_login(repo: Repo, login: str, password: str) -> dict | None:
     rec = by_login(repo, login)
+    ok = verify_password(password, _login_hash(rec))
+    return _finish_login(repo, rec, ok)
+
+
+async def check_login_async(repo: Repo, login: str, password: str) -> dict | None:
+    """То же, но scrypt считается в отдельном потоке — сервер не замирает на время проверки пароля."""
+    import asyncio
+    rec = by_login(repo, login)
+    ok = await asyncio.to_thread(verify_password, password, _login_hash(rec))
+    return _finish_login(repo, rec, ok)
+
+
+def _login_hash(rec: dict | None) -> str:
+    # Для несуществующего логина считаем фиктивный хэш: то же время ответа, что и при неверном пароле.
     if not rec or rec.get("status") != "active" or not rec.get("password_hash"):
-        verify_password(password, "scrypt$14$8$1$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
-        return None  # то же время ответа, что и при неверном пароле
-    if not verify_password(password, rec["password_hash"]):
+        return _DUMMY_HASH
+    return rec["password_hash"]
+
+
+def _finish_login(repo: Repo, rec: dict | None, ok: bool) -> dict | None:
+    if not ok or not rec or _login_hash(rec) == _DUMMY_HASH:
         return None
     repo.update("Users", rec["user_id"], {"last_login_at": iso()})
     return rec
@@ -156,7 +176,7 @@ def public_view(u: dict) -> dict:
 
 
 class LoginLimiter:
-    """Не больше 5 неудачных попыток за 15 минут на логин и на IP."""
+    """Не больше 5 неудачных попыток за 15 минут на пару «логин + IP» и 20 — на IP."""
 
     LIMIT, WINDOW = 5, 15 * 60
 
@@ -168,8 +188,13 @@ class LoginLimiter:
         self._fails[key] = [x for x in self._fails.get(key, []) if t - x < self.WINDOW]
         return self._fails[key]
 
+    IP_LIMIT = 20  # с одного адреса — не больше 20 ошибок за окно по всем логинам
+
     def blocked(self, *keys: str) -> bool:
         return any(len(self._recent(k)) >= self.LIMIT for k in keys if k)
+
+    def blocked_ip(self, key: str) -> bool:
+        return len(self._recent(key)) >= self.IP_LIMIT
 
     def fail(self, *keys: str) -> None:
         for k in keys:
