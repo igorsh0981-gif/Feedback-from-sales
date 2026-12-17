@@ -852,31 +852,63 @@ function usersBlock() {
 async function openUserHistory(id) {
   try {
     const r = await api('GET', `/api/users/${encodeURIComponent(id)}/history`);
-    S.userHistory = { ...r, query: '' };
+    S.userHistory = { ...r, query: '', open: {} };
     $('taskmodal').hidden = false; renderUserHistory();
   } catch (e) { toast(e.message); }
 }
 function userHistoryRows() {
   const h = S.userHistory, q = h.query.toLowerCase();
-  return h.rows.filter(a => !q || `${a.object_id} ${a.field} ${a.old} ${a.new}`.toLowerCase().includes(q));
+  const titles = Object.fromEntries((h.groups || []).map(g => [g.key, g.title || '']));
+  return h.rows.filter(a => !q || `${a.group} ${titles[a.group] || ''} ${a.object_id} ${a.field} ${a.old} ${a.new}`.toLowerCase().includes(q));
 }
 function renderUserHistory() {
   const h = S.userHistory, u = h.user, s = u.summary;
   const roleName = u.role === 'owner' ? 'владелец, вход через Telegram' : (ROLE_NAMES[u.role] || '');
-  const rows = userHistoryRows();
-  const obj = a => /^FP-/.test(a.object_id) ? `<button class="linkbtn" onclick="closeModal('taskmodal');openDetail(${js(a.object_id)})">${esc(a.object_id)}</button>` : esc(a.object_id);
   $('taskcontent').innerHTML = `<button class="close" onclick="closeModal('taskmodal')" aria-label="Закрыть">✕</button>
     <span class="ailabel">ИСТОРИЯ ПОЛЬЗОВАТЕЛЯ</span><h2>${esc(u.name)}${u.login && u.role !== 'owner' ? ` · <span class="mono">${esc(u.login)}</span>` : ''}</h2>
     <p class="small">${esc(roleName)}${u.created_at ? ` · заведён ${showDT(u.created_at)}${u.created_by ? ' (' + esc(u.created_by) + ')' : ''}` : ''}</p>
     <div class="histstats"><div><b>${s.actions}</b><span>изменений</span></div><div><b>${s.issues}</b><span>обращений затронуто</span></div><div><b>${s.logins}</b><span>входов</span></div><div><b>${s.last ? showDT(s.last) : '—'}</b><span>последняя активность</span></div></div>
-    <input id="uhq" style="width:100%;margin:12px 0" placeholder="⌕ FP-номер, поле или значение" value="${attr(h.query)}" oninput="S.userHistory.query=this.value;$('uhrows').innerHTML=userHistoryTable()">
-    <div class="tablewrap" style="max-height:52vh;overflow:auto"><table><thead><tr><th>Когда</th><th>Объект</th><th>Что</th><th>Было</th><th>Стало</th></tr></thead><tbody id="uhrows">${userHistoryTable()}</tbody></table></div>
-    <p class="small" style="margin-top:8px">Показаны действия из журнала изменений${rows.length >= 1000 ? ' (последние 1000)' : ''}. Просмотр страниц без изменений в журнал не пишется.</p>`;
+    <div class="histtools"><input id="uhq" placeholder="⌕ FP-номер, название, поле или значение" value="${attr(h.query)}" oninput="S.userHistory.query=this.value;$('uhgroups').innerHTML=userHistoryGroups()">
+      <button onclick="toggleAllHistory(true)">Развернуть все</button><button onclick="toggleAllHistory(false)">Свернуть все</button></div>
+    <div id="uhgroups" class="histgroups">${userHistoryGroups()}</div>
+    <p class="small" style="margin-top:8px">Действия сгруппированы по основной задаче: правки объединённых обращений и привязанных сообщений — внутри неё. Показаны записи журнала изменений${h.rows.length >= 1000 ? ' (последние 1000)' : ''}; просмотр страниц без изменений в журнал не пишется.</p>`;
 }
-function userHistoryTable() {
-  const obj = a => /^FP-/.test(a.object_id) ? `<button class="linkbtn" onclick="closeModal('taskmodal');openDetail(${js(a.object_id)})">${esc(a.object_id)}</button>` : esc(a.object_id);
-  return userHistoryRows().map(a => `<tr><td>${showDT(a.ts)}</td><td>${obj(a)}</td><td>${esc(a.field)}</td><td class="titlecell">${esc(a.old)}</td><td class="titlecell">${esc(a.new)}</td></tr>`).join('')
-    || '<tr><td colspan="5" class="empty">Действий пока нет.</td></tr>';
+function toggleHistoryGroup(key) {
+  const o = S.userHistory.open; o[key] = !o[key];
+  $('uhgroups').innerHTML = userHistoryGroups();
+}
+function toggleAllHistory(open) {
+  const h = S.userHistory; h.open = {};
+  if (open) (h.groups || []).forEach(g => { h.open[g.key] = true; });
+  $('uhgroups').innerHTML = userHistoryGroups();
+}
+function historyIssueTitle(g) {
+  const link = `<button class="linkbtn" onclick="event.stopPropagation();closeModal('taskmodal');openDetail(${js(g.key)})">${esc(g.key)}</button>`;
+  const merged = g.objects && g.objects.length ? `<span class="small"> · включая ${g.objects.map(esc).join(', ')}</span>` : '';
+  return `${link} ${g.type ? badge(g.type) : ''} <b>${esc(g.title || (g.exists ? '' : 'обращение удалено'))}</b>${merged}`;
+}
+function userHistoryGroups() {
+  const h = S.userHistory, rows = userHistoryRows(), searching = !!h.query.trim();
+  const byGroup = {};
+  rows.forEach(a => (byGroup[a.group] = byGroup[a.group] || []).push(a));
+  const groups = (h.groups || []).filter(g => byGroup[g.key]);
+  if (!groups.length) return `<div class="empty">${h.rows.length ? 'Ничего не найдено.' : 'Действий пока нет.'}</div>`;
+  // Внутри задачи колонка «Объект» заполнена, только если правили не её саму: объединённое обращение или сообщение.
+  const cell = (a, g) => g.kind === 'other' ? esc(a.object_id)
+    : a.object_id === g.key ? '' : /^FP-/.test(a.object_id) ? `<span class="mono">${esc(a.object_id)}</span>`
+    : `<span class="small">сообщение</span> <span class="mono">${esc(a.object_id)}</span>`;
+  return groups.map(g => {
+    const items = byGroup[g.key], open = searching || !!h.open[g.key];
+    const head = g.kind === 'issue' ? historyIssueTitle(g) : `<b>${esc(g.key)}</b>`;
+    const status = g.kind === 'issue' && g.status ? statusBadge({ status: g.status }) : '';
+    return `<div class="histgroup${open ? ' open' : ''}">
+      <div class="histhead" role="button" tabindex="0" aria-expanded="${open}" onclick="toggleHistoryGroup(${js(g.key)})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleHistoryGroup(${js(g.key)})}">
+        <span class="chev">${open ? '▾' : '▸'}</span><div class="histtitle">${head}</div>${status}
+        <span class="histcount">${items.length} ${plural(items.length, 'действие', 'действия', 'действий')} · ${showDT(items[0].ts)}</span></div>
+      ${open ? `<table class="histtable"><thead><tr><th>Когда</th><th>Объект</th><th>Что</th><th>Было</th><th>Стало</th></tr></thead><tbody>
+        ${items.map(a => `<tr><td>${showDT(a.ts)}</td><td>${cell(a, g)}</td><td>${esc(a.field)}</td><td class="wrapcell">${esc(a.old)}</td><td class="wrapcell">${esc(a.new)}</td></tr>`).join('')}
+      </tbody></table>` : ''}</div>`;
+  }).join('');
 }
 async function createUser() {
   const body = { name: $('nuName').value.trim(), login: $('nuLogin').value.trim(), role: $('nuRole').value };

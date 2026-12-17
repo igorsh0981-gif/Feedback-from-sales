@@ -1082,19 +1082,81 @@ def _user_history(ctx: AppContext, user_id: str) -> tuple[dict, list[dict]]:
     own = [a for a in rows if a.get("object_id") != f"Пользователь {user_id}" or a.get("field") == "Пароль задан"]
     summary = {
         "actions": sum(1 for a in own if a.get("field") != "Вход"),
-        "logins": sum(1 for a in own if a.get("field") == "Вход"),
+        "logins": sum(1 for a in own if a.get("field") in ("Вход", "Пароль задан")),
         "issues": len({a["object_id"] for a in own if a.get("object_id", "").startswith("FP-")}),
         "last": own[0]["ts"] if own else "",
     }
     return {**who, "summary": summary}, rows[:1000]
 
 
+_OTHER_GROUPS = (("Пользователь ", "Пользователи"), ("Релиз ", "Релизы"), ("Дашборд", "Вход и доступ"),
+                 ("Настройки", "Настройки"))
+
+
+def _main_issue(repo: Repo, issue_id: str) -> str:
+    """Основная задача: для объединённого обращения — то, в которое его влили (по цепочке)."""
+    seen = set()
+    while issue_id and issue_id not in seen:
+        seen.add(issue_id)
+        nxt = (repo.get("Issues", issue_id) or {}).get("merged_into", "")
+        if not nxt:
+            break
+        issue_id = nxt
+    return issue_id
+
+
+def _history_group(repo: Repo, object_id: str) -> tuple[str, str]:
+    """(ключ группы, вид): обращение — по основной задаче; сообщение — по задаче, к которой оно привязано."""
+    issue = ""
+    if object_id.startswith("FP-"):
+        issue = object_id
+    else:
+        msg = repo.get("Messages", object_id)
+        if msg is not None:
+            issue = msg.get("issue_id", "")
+            if not issue:
+                return "Сообщения без обращения", "other"
+    if issue:
+        return _main_issue(repo, issue), "issue"
+    for prefix, label in _OTHER_GROUPS:
+        if object_id.startswith(prefix):
+            return label, "other"
+    if repo.get("Chats", object_id) is not None:
+        return "Источники", "other"
+    if " / " in object_id or repo.get("Runs", object_id) is not None:
+        return "Операции и анализ", "other"
+    return "Прочее", "other"
+
+
+def history_groups(repo: Repo, rows: list[dict]) -> tuple[list[dict], list[dict]]:
+    out, groups = [], {}
+    for a in rows:
+        key, kind = _history_group(repo, a.get("object_id", ""))
+        out.append({**{k: a.get(k, "") for k in ("ts", "actor", "object_id", "field", "old", "new")}, "group": key})
+        g = groups.get(key)
+        if not g:
+            g = groups[key] = {"key": key, "kind": kind, "count": 0, "last": "", "objects": []}
+            if kind == "issue":
+                rec = repo.get("Issues", key) or {}
+                g.update({"title": rec.get("title", ""), "type": rec.get("type", ""), "status": rec.get("status", ""),
+                          "exists": bool(rec)})
+        g["count"] += 1
+        g["last"] = max(g["last"], a.get("ts", ""))
+        obj = a.get("object_id", "")
+        if obj != key and obj not in g["objects"] and kind == "issue" and obj.startswith("FP-"):
+            g["objects"].append(obj)  # объединённые в основную задачу
+    ordered = ([g for g in sorted(groups.values(), key=lambda g: g["last"], reverse=True) if g["kind"] == "issue"]
+               + [g for g in sorted(groups.values(), key=lambda g: g["last"], reverse=True) if g["kind"] != "issue"])
+    return ordered, out
+
+
 async def api_user_history(request: web.Request) -> web.Response:
     _require_owner(request)
     ctx = request.app[CTX]
     who, rows = _user_history(ctx, request.match_info["user_id"])
-    return web.json_response({"user": who, "rows": [{k: a.get(k, "") for k in ("ts", "actor", "object_id", "field", "old", "new")}
-                                                    for a in rows]})
+    groups, rows = history_groups(ctx.repo, rows)
+    who["summary"]["issues"] = sum(1 for g in groups if g["kind"] == "issue")  # по основным задачам
+    return web.json_response({"user": who, "groups": groups, "rows": rows})
 
 
 async def auth_demo(request: web.Request) -> web.Response:

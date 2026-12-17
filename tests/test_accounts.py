@@ -126,6 +126,16 @@ async def test_user_history(aiohttp_client):
     assert h["user"]["summary"]["issues"] == 1 and h["user"]["summary"]["actions"] >= 2
     own = await (await owner.get("/api/users/owner/history", headers=H)).json()
     assert any(a["field"] == "Создан" for a in own["rows"])
+    # группировка по основной задаче: влитое обращение попадает в группу той, куда его объединили
+    other = next(i["issue_id"] for i in repo.rows("Issues") if i["issue_id"] != iid and not i.get("merged_into"))
+    r = await u.post(f"/api/issues/{other}/merge", json={"target": iid}, headers=H)
+    assert r.status == 200
+    h = await (await owner.get("/api/users/U-001/history", headers=H)).json()
+    g = h["groups"][0]
+    assert g["key"] == iid and g["kind"] == "issue" and other in g["objects"] and g["title"]
+    assert all(a["group"] == iid for a in h["rows"] if a["object_id"] in (iid, other))
+    assert any(x["key"] == "Пользователи" and x["kind"] == "other" for x in h["groups"])
+    assert sum(x["count"] for x in h["groups"]) == len(h["rows"]) and h["user"]["summary"]["issues"] == 1
     # не владельцу история недоступна
     assert (await u.get("/api/users/U-001/history", headers=H)).status == 403
 
