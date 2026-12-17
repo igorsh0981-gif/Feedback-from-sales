@@ -114,19 +114,22 @@ function renderFrame() {
   $('sysbanner').innerHTML = st.ok === false ? `<div class="sysbanner"><b>⚠ Изменения не записываются в Google Sheets${st.failing_since ? ' с ' + showDT(st.failing_since) : ''}.</b>
     Несохранённых изменений: ${m.pending_writes}. ${st.journal ? 'Они хранятся на диске сервиса и будут дописаны автоматически, когда запись восстановится.' : 'Они хранятся только в памяти сервиса — не перезапускайте его до восстановления.'}
     ${me.admin && !me.link ? `<span class="small">Ошибка: ${esc(st.error || '—')}</span>` : ''}</div>` : '';
-  $('sidebottom').innerHTML = `<div class="small" style="margin-bottom:16px"><span class="dot">●</span> ${m.demo ? 'Демо-режим' : 'Рабочий режим'} · ${m.classifier === 'claude' ? 'AI: Claude' : 'AI: правила'}</div>${me.link
+  const acc = me.account, accRole = acc ? (acc.role === 'admin' ? 'Админ' : 'Пользователь · только просмотр') : '';
+  $('sidebottom').innerHTML = `<div class="small" style="margin-bottom:16px"><span class="dot">●</span> ${m.demo ? 'Демо-режим' : 'Рабочий режим'} · ${m.classifier === 'claude' ? 'AI: Claude' : 'AI: правила'}</div>${acc
+    ? `<span class="avatar">${esc(initials(acc.name))}</span><b>${esc(acc.name)}</b><p class="small">${accRole} · <button class="linkbtn" onclick="logout()">Выйти</button></p>`
+    : me.link
     ? `<span class="avatar">${esc(initials(S.actor || 'Г'))}</span><b>${esc(S.actor || 'Гость')}</b><p class="small">Редактирование по ссылке · <button class="linkbtn" onclick="openNameModal()">${S.actor ? 'Сменить имя' : 'Представиться'}</button></p>`
     : me.admin
     ? `<span class="avatar">${esc(initials(me.name))}</span><b>${esc(me.name)}</b><p class="small">Администратор · <button class="linkbtn" onclick="logout()">Выйти</button></p>`
     : `<span class="avatar">👁</span><b>Наблюдатель</b><p class="small">Только просмотр · <button class="linkbtn" onclick="openLogin()">Войти</button></p>`}`;
   // Меню пользователя в шапке — выход доступен на любом размере экрана, даже если боковая панель не помещается.
-  const who = me.link ? (S.actor || 'Гость') : me.admin ? me.name : 'Наблюдатель';
-  const role = me.link ? 'Редактирование по ссылке' : me.admin ? 'Администратор' : 'Только просмотр';
-  const action = me.link ? `<button onclick="toggleUserMenu(false);openNameModal()">${S.actor ? 'Сменить имя' : 'Представиться'}</button><button onclick="toggleUserMenu(false);openLogin()">Войти как администратор</button>`
+  const who = acc ? acc.name : me.link ? (S.actor || 'Гость') : me.admin ? me.name : 'Наблюдатель';
+  const role = acc ? `${accRole} · ${esc(acc.login)}` : me.link ? 'Редактирование по ссылке' : me.owner ? 'Владелец' : me.admin ? 'Администратор' : 'Только просмотр';
+  const action = acc ? '<button onclick="toggleUserMenu(false);logout()">Выйти</button>' : me.link ? `<button onclick="toggleUserMenu(false);openNameModal()">${S.actor ? 'Сменить имя' : 'Представиться'}</button><button onclick="toggleUserMenu(false);openLogin()">Войти как администратор</button>`
     : me.admin ? '<button onclick="toggleUserMenu(false);logout()">Выйти</button>'
     : '<button onclick="toggleUserMenu(false);openLogin()">Войти</button>';
   $('topright').innerHTML = `<span class="demo">${m.demo ? 'ДЕМО' : 'FOCUS PULSE'}</span><span class="small">${showDate(m.now)}</span>
-    <div class="usermenu"><button class="avatar avatarbtn" aria-haspopup="true" aria-label="Меню пользователя" onclick="toggleUserMenu()">${me.admin ? esc(initials(who)) : '👁'}</button>
+    <div class="usermenu"><button class="avatar avatarbtn" aria-haspopup="true" aria-label="Меню пользователя" onclick="toggleUserMenu()">${me.admin || acc ? esc(initials(who)) : '👁'}</button>
     <div class="userpop" id="userpop" hidden><b>${esc(who)}</b><span class="small">${role}</span>${action}</div></div>`;
 }
 function toggleUserMenu(show) {
@@ -174,11 +177,14 @@ async function runAnalysis() {
 // ---------------------------------------------------------------- вход
 function openLogin() {
   const m = S.data.meta;
-  $('logincontent').innerHTML = `<button class="close" onclick="closeModal('loginmodal')" aria-label="Закрыть">✕</button><span class="ailabel">ВХОД АДМИНИСТРАТОРА</span><h2>Войти через Telegram</h2>
+  $('logincontent').innerHTML = `<button class="close" onclick="closeModal('loginmodal')" aria-label="Закрыть">✕</button><span class="ailabel">ВХОД</span><h2>Войти по логину и паролю</h2>
+  <p><a class="primary buttonlink" href="/login">Открыть форму входа</a></p>
+  <p class="small">Логин и ссылку для первого входа выдаёт владелец дашборда.</p>
+  <h2 style="margin-top:22px">Владелец: войти через Telegram</h2>
   ${m.bot_username ? `<p><a class="primary buttonlink" href="https://t.me/${attr(m.bot_username)}?start=login" target="_blank" rel="noopener">Получить ссылку в Telegram</a></p>
   <p class="small">Откроется бот @${esc(m.bot_username)} и сразу пришлёт ссылку для входа. Откройте её в этом браузере и нажмите «Войти». Ссылка действует 15 минут.</p>`
   : '<ol class="loginsteps"><li>Откройте бота.</li><li>Отправьте команду <code>/login</code>.</li><li>Откройте присланную ссылку — она действует 15 минут.</li></ol>'}
-  <p class="small">Вход доступен только Telegram-аккаунтам из списка администраторов.</p>
+  <p class="small">Вход через Telegram — только для владельца из списка администраторов бота.</p>
   ${m.login_widget ? '<div id="tgwidget" style="margin-top:14px"></div>' : ''}
   ${m.demo ? '<p><a class="primary buttonlink" href="/auth/demo">Войти как демо-администратор</a></p>' : ''}`;
   $('loginmodal').hidden = false;
@@ -194,7 +200,7 @@ async function onTelegramAuth(user) {
   try { await api('POST', '/api/auth/telegram', user); closeModal('loginmodal'); await load(); toast('Вы вошли как администратор'); }
   catch (e) { toast(e.message); }
 }
-async function logout() { await api('POST', '/api/logout', {}); await load(); toast('Вы вышли'); }
+async function logout() { try { await api('POST', '/api/logout', {}); } catch { /* уже вышли */ } location.href = '/'; }
 function closeModal(id) { $(id).hidden = true; }
 function openNameModal() {
   $('logincontent').innerHTML = `<button class="close" onclick="closeModal('loginmodal')" aria-label="Закрыть">✕</button><span class="ailabel">КТО ВНОСИТ ИЗМЕНЕНИЯ</span><h2>Представьтесь</h2><p class="small">Имя сохранится в этом браузере и будет записываться в журнал изменений рядом с каждым решением.</p><label class="field">Имя и роль<input id="actorName" maxlength="60" value="${attr(S.actor)}" placeholder="Например: Игорь, PM"></label><button class="primary" onclick="saveActor()">Сохранить</button>`;
@@ -803,12 +809,72 @@ function toggle(key, label, hint) {
 function shareUrl() { const s = S.data.me.share; return s ? (s.base || location.origin) + s.path : ''; }
 function shareBlock() {
   const s = S.data.me.share;
-  if (!s) return '';
+  if (!s) {
+    // Администратор вошёл не как владелец — подсказать, где ссылка и управление пользователями.
+    return isAdmin() && !S.data.me.account ? `<section class="panel settings" style="margin-bottom:20px"><h2>Прямая ссылка и пользователи</h2>
+      <p class="small">Доступны владельцу после входа через Telegram: меню справа вверху → «Войти как администратор» → «Получить ссылку в Telegram».</p></section>` : '';
+  }
   const mode = s.edit ? 'По этой ссылке можно не только смотреть, но и менять обращения (имя пишется в журнал).'
     : 'По этой ссылке — только просмотр. Изменения — у админов через /login в боте.';
-  return `<section class="panel settings" style="margin-bottom:20px"><h2>Ссылка на дашборд для участников</h2>
+  return `<section class="panel settings" style="margin-bottom:20px"><h2>Прямая ссылка на дашборд</h2>
   <p class="small">Видна только вам. Отправьте её участникам — браузер запомнит доступ на 90 дней. ${mode}${s.protected ? ' Чтобы старая ссылка перестала работать, смените VIEW_TOKEN в Railway.' : ' Внимание: VIEW_TOKEN не задан — дашборд открыт всем, кто знает адрес.'}</p>
   <div class="sharerow"><input id="shareurl" readonly value="${attr(shareUrl())}" onclick="this.select()"><button class="primary" onclick="copyShare()">Скопировать</button></div></section>`;
+}
+// ---------------------------------------------------------------- пользователи (только владелец)
+const ROLE_NAMES = { admin: 'Админ — меняет обращения', user: 'Пользователь — только просмотр' };
+function userStatus(u) {
+  if (u.status === 'active') return `Активен${u.last_login_at ? ' · последний вход ' + showDT(u.last_login_at) : ''}`;
+  return `Ждёт первого входа · ссылка до ${u.invite_expires ? showDT(u.invite_expires) : '—'}`;
+}
+function usersBlock() {
+  if (!S.data.me.owner) return '';
+  const users = S.data.users || [];
+  const inv = S.lastInvite;
+  return `<section class="panel settings" style="margin-bottom:20px"><h2>Пользователи</h2>
+  <p class="small">Заведите пользователя и отправьте ему ссылку-приглашение: по ней он сам задаст пароль и войдёт. Дальше вход — по логину и паролю на этом же адресе.
+  ${S.data.me.share && S.data.me.share.edit ? '<br><b>Сейчас включена правка по прямой ссылке</b> (DASHBOARD_OPEN_EDIT): кто открыл её без логина, тоже может менять обращения. Чтобы правили только админы с паролем, удалите эту переменную в Railway.' : ''}</p>
+  ${inv ? `<div class="invitebox"><b>Ссылка-приглашение для ${esc(inv.name)} (${esc(inv.login)})</b>
+    <p class="small">Одноразовая, действует 7 дней. Скопируйте сейчас — повторно её не показать (можно выдать новую через «Сбросить пароль»).</p>
+    <div class="sharerow"><input id="inviteurl" readonly value="${attr(inv.url)}" onclick="this.select()"><button class="primary" onclick="copyText('inviteurl')">Скопировать</button><button onclick="S.lastInvite=null;render()">Готово</button></div></div>` : ''}
+  ${users.map(u => `<div class="settingrow userrow"><div><b>${esc(u.name)}</b> · <span class="mono">${esc(u.login)}</span><p>${esc(userStatus(u))}</p></div>
+    <div class="mini-actions"><select aria-label="Роль ${attr(u.login)}" onchange="setUserRole('${attr(u.user_id)}', this.value)">${opts(Object.keys(ROLE_NAMES), u.role, Object.values(ROLE_NAMES))}</select>
+    <button onclick="resetUser('${attr(u.user_id)}')">Сбросить пароль</button><button onclick="deleteUser('${attr(u.user_id)}')">Удалить</button></div></div>`).join('') || '<p class="small">Пользователей пока нет.</p>'}
+  <div class="periodrow" style="margin-top:14px"><label>Имя<input id="nuName" placeholder="например, Азиз Авазмухамедов"></label>
+    <label>Логин<input id="nuLogin" placeholder="например, aziz" autocomplete="off"></label>
+    <label>Роль<select id="nuRole">${opts(Object.keys(ROLE_NAMES), 'user', Object.values(ROLE_NAMES))}</select></label>
+    <button class="primary" onclick="createUser()">Создать и получить ссылку</button></div></section>`;
+}
+async function createUser() {
+  const body = { name: $('nuName').value.trim(), login: $('nuLogin').value.trim(), role: $('nuRole').value };
+  try {
+    const r = await api('POST', '/api/users', body);
+    S.lastInvite = { name: r.user.name, login: r.user.login, url: r.invite_url };
+    await load(true); toast('Пользователь создан — отправьте ему ссылку');
+  } catch (e) { toast(e.message); }
+}
+async function resetUser(id) {
+  const u = (S.data.users || []).find(x => x.user_id === id);
+  if (!confirm(`Сбросить пароль ${u.name} (${u.login})? Текущий пароль и все открытые входы перестанут действовать, будет выдана новая ссылка.`)) return;
+  try {
+    const r = await api('POST', `/api/users/${encodeURIComponent(id)}/reset`, {});
+    S.lastInvite = { name: u.name, login: u.login, url: r.invite_url };
+    await load(true); toast('Пароль сброшен — отправьте новую ссылку');
+  } catch (e) { toast(e.message); }
+}
+async function deleteUser(id) {
+  const u = (S.data.users || []).find(x => x.user_id === id);
+  if (!confirm(`Удалить пользователя ${u.name} (${u.login})? Доступ пропадёт сразу на всех устройствах.`)) return;
+  try { await api('POST', `/api/users/${encodeURIComponent(id)}/delete`, {}); if (S.lastInvite && S.lastInvite.login === u.login) S.lastInvite = null; await load(true); toast('Пользователь удалён'); }
+  catch (e) { toast(e.message); }
+}
+async function setUserRole(id, role) {
+  try { await api('POST', `/api/users/${encodeURIComponent(id)}/role`, { role }); await load(true); toast('Роль изменена'); }
+  catch (e) { toast(e.message); await load(true); }
+}
+async function copyText(id) {
+  const el = $(id);
+  try { await navigator.clipboard.writeText(el.value); } catch { el.select(); try { document.execCommand('copy'); } catch { /* выделено */ } }
+  toast('Скопировано');
 }
 async function copyShare() {
   const url = shareUrl();
@@ -821,7 +887,7 @@ function settingsPage() {
   const opsRows = [...S.data.operations].sort((a, b) => (a.status === 'Предложена' ? 0 : 1) - (b.status === 'Предложена' ? 0 : 1) || a.section.localeCompare(b.section) || a.operation.localeCompare(b.operation));
   const h = m.health || {};
   S.opsRows = opsRows;
-  return `${shareBlock()}<section class="panel settings"><h2>Анализ и фильтрация</h2>
+  return `${shareBlock()}${usersBlock()}<section class="panel settings"><h2>Анализ и фильтрация</h2>
   ${toggle('auto_analysis', `Автоанализ каждые ${m.interval_min} минут`, `Эпизод разбирается, когда в нём нет новых сообщений ${m.pause_min} минут. Кнопка «Запустить анализ» разбирает всё сразу.`)}
   ${toggle('filter_greetings', 'Фильтровать приветствия', 'Исключаются из реестра без AI, сохраняются в «Фильтрации чата».')}
   ${toggle('filter_organization', 'Фильтровать организационную переписку', 'Созвоны, встречи, время — без признаков проблемы.')}

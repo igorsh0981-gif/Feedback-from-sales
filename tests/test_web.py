@@ -214,7 +214,8 @@ async def test_login_link_confirm_page_and_forbidden_page(aiohttp_client):
     client = await aiohttp_client(create_app(ctx))
     # без токена — страница с кнопкой входа администратора через бота
     r = await client.get("/")
-    assert r.status == 403 and "t.me/FeedbackM3_bot?start=login" in await r.text()
+    body = await r.text()
+    assert r.status == 401 and "Вход в Focus Pulse" in body and "t.me/FeedbackM3_bot?start=login" in body
     # GET ссылки не расходует токен (предпросмотр Telegram, антивирус)
     t = tokens.issue(42, "Игорь")
     for _ in range(2):

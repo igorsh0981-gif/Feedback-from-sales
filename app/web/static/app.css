@@ -46,3 +46,4 @@ aside{overflow-y:auto}.usermenu{position:relative}.avatarbtn{border:0;padding:0;
 .invalid{border-color:#b54736!important;box-shadow:0 0 0 3px #b5473622;background:#fff8f6}input::placeholder,textarea::placeholder{color:#b3b9b2;font-style:italic}
 .daydone{font-size:10px;color:#286546;font-weight:600;margin:-2px 0 4px}
 .sysbanner{background:#fbe9e4;border:1px solid #e9b8aa;color:#7a2e1f;border-radius:10px;padding:14px 18px;margin:18px 0 0;line-height:1.6}.sysbanner .small{display:block;color:#9a5a4a;margin-top:4px;word-break:break-word}
+.invitebox{background:#eef5ea;border:1px solid #cfdcc4;border-radius:10px;padding:14px 16px;margin:12px 0}.userrow .mini-actions select{max-width:260px}.mono{font-family:ui-monospace,monospace;font-size:12px}

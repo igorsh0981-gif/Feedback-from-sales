@@ -50,6 +50,19 @@ from ..services import (
 )
 from ..storage.repo import Repo
 from ..util import iso, jloads, join_list, now, parse_date, parse_dt, parse_version, split_list, to_float, to_int
+from .accounts import (
+    MIN_PASSWORD,
+    ROLES,
+    LoginLimiter,
+    accept_invite,
+    check_login,
+    create_user,
+    find_invite,
+    norm_login,
+    public_view,
+    reset_user,
+    set_role,
+)
 from .auth import SESSION_COOKIE, VIEW_COOKIE, read_session, sign_session, verify_telegram_login, view_cookie_value
 
 log = logging.getLogger(__name__)
@@ -89,6 +102,7 @@ class AppContext:
     health: Health = field(default_factory=Health)
     classifier_name: str = ""
     image_cache: "OrderedDict[str, bytes]" = field(default_factory=OrderedDict)
+    limiter: LoginLimiter = field(default_factory=LoginLimiter)
     run_task: asyncio.Task | None = None
 
 
@@ -293,13 +307,26 @@ def state_payload(ctx: AppContext, admin: dict | None) -> dict:
 
 # ---------------------------------------------------------------- middleware
 def _session(request: web.Request) -> dict | None:
+    """Действующая сессия: подпись и срок, а для учётной записи — что она не удалена и пароль не сброшен."""
     ctx = request.app[CTX]
-    return read_session(ctx.cfg.session_secret, request.cookies.get(SESSION_COOKIE))
+    data = read_session(ctx.cfg.session_secret, request.cookies.get(SESSION_COOKIE))
+    if not data:
+        return None
+    uid = data.get("uid")
+    if isinstance(uid, str) and uid.startswith("u:"):
+        rec = ctx.repo.get("Users", uid[2:])
+        if not rec or rec.get("status") != "active" or str(rec.get("pv")) != str(data.get("pv")):
+            return None
+        return {**data, "account": True, "login": rec.get("login", ""), "name": rec.get("name", ""),
+                "role": rec.get("role", "user")}
+    return data
 
 
 def _admin(request: web.Request) -> dict | None:
     ctx = request.app[CTX]
     data = _session(request)
+    if data and data.get("account"):
+        return data if data.get("role") == "admin" else None  # «Пользователь» только смотрит
     if not data:
         if ctx.cfg.open_edit:
             # Режим «редактирует любой по ссылке»: имя берётся из заголовка, чтобы журнал показывал, кто менял.
@@ -313,6 +340,8 @@ def _admin(request: web.Request) -> dict | None:
 
 
 def _actor(admin: dict) -> str:
+    if admin.get("account"):
+        return f"{admin.get('name', '')} ({admin.get('login', '')})"
     if admin.get("link"):
         return f"{admin.get('name', 'Гость')} (по ссылке)"
     return f"{admin.get('name', '')} ({admin.get('uid')})"
@@ -322,7 +351,7 @@ def _actor(admin: dict) -> str:
 async def view_guard(request: web.Request, handler):
     ctx = request.app[CTX]
     token = ctx.cfg.view_token
-    open_paths = ("/health", "/auth/link", "/auth/demo", "/favicon.ico")
+    open_paths = ("/health", "/auth/link", "/auth/demo", "/favicon.ico", "/login", "/invite")
     if not token or request.path.startswith(open_paths):
         return await handler(request)
     expected = view_cookie_value(ctx.cfg.session_secret, token)
@@ -335,9 +364,7 @@ async def view_guard(request: web.Request, handler):
         return resp
     if request.path.startswith("/api/"):
         raise web.HTTPForbidden(text="Нужна ссылка на дашборд")
-    return _page("<h2 style='margin-top:0'>Focus Pulse</h2><p>Откройте дашборд по полной ссылке, которую прислал "
-                 "администратор (с <code>?k=…</code> в конце).</p><hr style='border:0;border-top:1px solid #e6e9e3;margin:20px 0'>"
-                 + _bot_login_button(ctx), 403)
+    return _login_page(ctx, status=401)
 
 
 @web.middleware
@@ -384,7 +411,16 @@ async def health(request: web.Request) -> web.Response:
 
 async def api_state(request: web.Request) -> web.Response:
     ctx = request.app[CTX]
-    return web.json_response(state_payload(ctx, _admin(request)))
+    admin = _admin(request)
+    data = state_payload(ctx, admin)
+    sess = _session(request)
+    if sess and sess.get("account"):
+        data["me"]["account"] = {"login": sess["login"], "name": sess["name"], "role": sess["role"]}
+        data["me"]["name"] = sess["name"]
+    data["me"]["owner"] = is_owner(ctx, admin)
+    if data["me"]["owner"]:
+        data["users"] = [public_view(u) for u in sorted(ctx.repo.rows("Users"), key=lambda u: u.get("created_at", ""))]
+    return web.json_response(data)
 
 
 async def api_issue(request: web.Request) -> web.Response:
@@ -733,9 +769,16 @@ def _redirect(location: str) -> web.Response:
     return web.Response(status=302, headers={"Location": location})
 
 
-def _set_session(resp: web.StreamResponse, ctx: AppContext, uid: int, name: str, secure: bool) -> None:
-    resp.set_cookie(SESSION_COOKIE, sign_session(ctx.cfg.session_secret, uid, name), max_age=7 * 24 * 3600,
+def _set_session(resp: web.StreamResponse, ctx: AppContext, uid: int | str, name: str, secure: bool,
+                 extra: dict | None = None) -> None:
+    resp.set_cookie(SESSION_COOKIE, sign_session(ctx.cfg.session_secret, uid, name, extra=extra), max_age=7 * 24 * 3600,
                     httponly=True, samesite="Lax", secure=secure)
+
+
+def _set_view_cookie(resp: web.StreamResponse, ctx: AppContext, secure: bool) -> None:
+    if ctx.cfg.view_token:
+        resp.set_cookie(VIEW_COOKIE, view_cookie_value(ctx.cfg.session_secret, ctx.cfg.view_token),
+                        max_age=90 * 24 * 3600, httponly=True, samesite="Lax", secure=secure)
 
 
 def _page(body: str, status: int = 200) -> web.Response:
@@ -799,6 +842,149 @@ async def auth_telegram(request: web.Request) -> web.Response:
     _set_session(resp, ctx, uid, name, request.secure)
     audit(ctx.repo, f"{name} ({uid})", "Дашборд", "Вход", "", "Telegram Login")
     return resp
+
+
+# ---------------------------------------------------------------- логин и пароль
+_FIELD = ("display:block;width:100%;box-sizing:border-box;font:inherit;padding:10px 12px;border:1px solid #d6dbd3;"
+          "border-radius:8px;margin:6px 0 14px")
+
+
+def _login_page(ctx: AppContext, error: str = "", login: str = "", status: int = 200) -> web.Response:
+    owner = (f"<p style='color:#78817b;font-size:13px;margin-top:22px'>Владелец: <a href='https://t.me/"
+             f"{html_escape(ctx.bot_username)}?start=login' style='color:#286546'>войти через Telegram</a></p>"
+             if ctx.bot_username else "")
+    err = f"<p style='color:#b54736'>{html_escape(error)}</p>" if error else ""
+    return _page("<h2 style='margin-top:0'>Вход в Focus Pulse</h2>" + err +
+                 "<form method=post action='/login'>"
+                 f"<label>Логин<input name=login autocomplete=username required value='{html_escape(login)}' style=\"{_FIELD}\"></label>"
+                 f"<label>Пароль<input name=password type=password autocomplete=current-password required style=\"{_FIELD}\"></label>"
+                 f"<button style='{_BTN}' type=submit>Войти</button></form>"
+                 "<p style='color:#78817b;font-size:13px;margin-top:18px'>Нет логина? Попросите у администратора ссылку-приглашение "
+                 "или полную ссылку на дашборд.</p>" + owner, status)
+
+
+def _client_ip(request: web.Request) -> str:
+    return (request.headers.get("X-Forwarded-For", "").split(",")[0].strip() or request.remote or "")
+
+
+async def auth_login(request: web.Request) -> web.Response:
+    ctx = request.app[CTX]
+    if request.method != "POST":
+        if _session(request):
+            return _redirect("/")
+        return _login_page(ctx)
+    form = await request.post()
+    login, password = norm_login(str(form.get("login", ""))), str(form.get("password", ""))
+    keys = (f"login:{login}", f"ip:{_client_ip(request)}")
+    if ctx.limiter.blocked(*keys):
+        return _login_page(ctx, "Слишком много неудачных попыток. Подождите 15 минут.", login, 429)
+    rec = check_login(ctx.repo, login, password)
+    if not rec:
+        ctx.limiter.fail(*keys)
+        return _login_page(ctx, "Неверный логин или пароль.", login, 401)
+    ctx.limiter.clear(f"login:{login}")
+    resp = _redirect("/")
+    _set_session(resp, ctx, f"u:{rec['user_id']}", rec.get("name", ""), request.secure, {"pv": str(rec.get("pv", "1"))})
+    audit(ctx.repo, f"{rec.get('name', '')} ({rec.get('login', '')})", "Дашборд", "Вход", "", "логин и пароль")
+    await ctx.repo.commit()
+    return resp
+
+
+async def auth_invite(request: web.Request) -> web.Response:
+    """Приглашение: человек сам задаёт пароль и сразу входит. GET не расходует ссылку."""
+    ctx = request.app[CTX]
+    if request.method != "POST":
+        token = request.query.get("t", "")
+        rec = find_invite(ctx.repo, token)
+        if not rec:
+            return _page("<h2 style='margin-top:0'>Ссылка-приглашение недействительна или устарела</h2>"
+                         "<p>Попросите администратора прислать новую.</p><p><a href='/login' style='color:#286546'>"
+                         "Войти по логину и паролю</a></p>", 403)
+        return _invite_page(rec, token)
+    form = await request.post()
+    token = str(form.get("t", ""))
+    try:
+        rec = accept_invite(ctx.repo, token, str(form.get("password", "")), str(form.get("confirm", "")))
+    except ValueError as exc:
+        rec = find_invite(ctx.repo, token)
+        if not rec:
+            return _page("<h2 style='margin-top:0'>Ссылка-приглашение недействительна или устарела</h2>"
+                         "<p>Попросите администратора прислать новую.</p>", 403)
+        return _invite_page(rec, token, exc.args[0], 422)
+    resp = _redirect("/")
+    _set_session(resp, ctx, f"u:{rec['user_id']}", rec.get("name", ""), request.secure, {"pv": str(rec.get("pv", "1"))})
+    audit(ctx.repo, f"{rec.get('name', '')} ({rec.get('login', '')})", f"Пользователь {rec['user_id']}", "Пароль задан", "", "по приглашению")
+    await ctx.repo.commit()
+    return resp
+
+
+def _invite_page(rec: dict, token: str, errors: list[str] | None = None, status: int = 200) -> web.Response:
+    err = "".join(f"<p style='color:#b54736;margin:4px 0'>{html_escape(e)}</p>" for e in errors or [])
+    return _page(f"<h2 style='margin-top:0'>Добро пожаловать, {html_escape(rec.get('name', ''))}</h2>"
+                 f"<p>Ваш логин: <b>{html_escape(rec.get('login', ''))}</b> · роль: {ROLES.get(rec.get('role'), '')}.<br>"
+                 "Придумайте пароль — с ним вы будете входить в дашборд.</p>" + err +
+                 f"<form method=post action='/invite'><input type=hidden name=t value='{html_escape(token)}'>"
+                 f"<input type=hidden name=username autocomplete=username value='{html_escape(rec.get('login', ''))}'>"
+                 f"<label>Пароль (не короче {MIN_PASSWORD} символов)<input name=password type=password autocomplete=new-password required minlength={MIN_PASSWORD} style=\"{_FIELD}\"></label>"
+                 f"<label>Повторите пароль<input name=confirm type=password autocomplete=new-password required style=\"{_FIELD}\"></label>"
+                 f"<button style='{_BTN}' type=submit>Сохранить пароль и войти</button></form>", status)
+
+
+# ---------------------------------------------------------------- управление пользователями (владелец)
+def _require_owner(request: web.Request) -> dict:
+    admin = require_admin(request)
+    if not is_owner(request.app[CTX], admin):
+        raise web.HTTPForbidden(text="Управлять пользователями может только владелец")
+    return admin
+
+
+def _invite_url(ctx: AppContext, request: web.Request, token: str) -> str:
+    base = ctx.cfg.dashboard_url or f"{request.scheme}://{request.host}"
+    return f"{base}/invite?t={token}"
+
+
+async def api_users_create(request: web.Request) -> web.Response:
+    admin = _require_owner(request)
+    ctx = request.app[CTX]
+    data = await _body(request)
+    try:
+        rec, token = create_user(ctx.repo, str(data.get("login", "")), str(data.get("name", "")),
+                                 str(data.get("role", "")), _actor(admin))
+    except ValueError as exc:
+        return _json_error(exc.args[0])
+    audit(ctx.repo, _actor(admin), f"Пользователь {rec['user_id']}", "Создан", "", f"{rec['login']} · {ROLES[rec['role']]}")
+    await ctx.repo.commit()
+    return web.json_response({"ok": True, "user": public_view(rec), "invite_url": _invite_url(ctx, request, token)})
+
+
+async def api_users_action(request: web.Request) -> web.Response:
+    admin = _require_owner(request)
+    ctx = request.app[CTX]
+    uid, action = request.match_info["user_id"], request.match_info["action"]
+    rec = ctx.repo.get("Users", uid)
+    if not rec:
+        return _json_error(["Пользователь не найден — обновите страницу"])
+    who = f"Пользователь {uid}"
+    try:
+        if action == "reset":
+            token = reset_user(ctx.repo, uid)
+            audit(ctx.repo, _actor(admin), who, "Пароль сброшен", rec.get("login", ""), "")
+            await ctx.repo.commit()
+            return web.json_response({"ok": True, "invite_url": _invite_url(ctx, request, token)})
+        if action == "role":
+            role = str((await _body(request)).get("role", ""))
+            set_role(ctx.repo, uid, role)
+            audit(ctx.repo, _actor(admin), who, "Роль", ROLES.get(rec.get("role"), ""), ROLES.get(role, ""))
+            await ctx.repo.commit()
+            return web.json_response({"ok": True})
+        if action == "delete":
+            await ctx.repo.delete_where({"Users": lambda r: r.get("user_id") == uid})
+            audit(ctx.repo, _actor(admin), who, "Удалён", rec.get("login", ""), "")
+            await ctx.repo.commit()
+            return web.json_response({"ok": True})
+    except ValueError as exc:
+        return _json_error(exc.args[0])
+    raise web.HTTPNotFound()
 
 
 async def auth_demo(request: web.Request) -> web.Response:
@@ -867,6 +1053,12 @@ def create_app(ctx: AppContext) -> web.Application:
     app.router.add_get("/auth/demo", auth_demo)
     app.router.add_post("/api/auth/telegram", auth_telegram)
     app.router.add_post("/api/logout", auth_logout)
+    app.router.add_get("/login", auth_login)
+    app.router.add_post("/login", auth_login)
+    app.router.add_get("/invite", auth_invite)
+    app.router.add_post("/invite", auth_invite)
+    app.router.add_post("/api/users", api_users_create)
+    app.router.add_post("/api/users/{user_id}/{action:reset|role|delete}", api_users_action)
     app.router.add_static("/static/", STATIC, show_index=False)
     return app
 

@@ -100,6 +100,8 @@ SCHEMA: dict[str, dict] = {
     },
     "Settings": {"key": ["key"], "cols": ["key", "value"]},
     "Admins": {"key": ["telegram_id"], "cols": ["telegram_id", "name"]},
+    "Users": {"key": ["user_id"], "cols": ["user_id", "login", "name", "role", "status", "password_hash", "pv",
+                                             "invite_hash", "invite_expires", "created_at", "created_by", "last_login_at"]},
     "Messages": {
         "key": ["msg_id"],
         "cols": [
@@ -136,7 +138,7 @@ SCHEMA: dict[str, dict] = {
 
 # Порядок записи: сообщения раньше обращений (восстановление после сбоя, раздел 7 ТЗ).
 COMMIT_ORDER = [
-    "Participants", "Chats", "Operations", "Releases", "Settings", "Admins",
+    "Participants", "Chats", "Operations", "Releases", "Settings", "Admins", "Users",
     "Messages", "Issues", "Links", "Audit", "Runs",
 ]
 

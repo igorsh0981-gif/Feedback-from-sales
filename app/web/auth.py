@@ -20,8 +20,9 @@ def _unb64(data: str) -> bytes:
     return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))
 
 
-def sign_session(secret: str, uid: int, name: str, ttl: int = SESSION_TTL) -> str:
-    payload = _b64(json.dumps({"uid": uid, "name": name, "exp": int(time.time()) + ttl}, ensure_ascii=False).encode())
+def sign_session(secret: str, uid: int | str, name: str, ttl: int = SESSION_TTL, extra: dict | None = None) -> str:
+    body = {"uid": uid, "name": name, "exp": int(time.time()) + ttl, **(extra or {})}
+    payload = _b64(json.dumps(body, ensure_ascii=False).encode())
     sig = _b64(hmac.new(secret.encode(), payload.encode(), hashlib.sha256).digest())
     return f"{payload}.{sig}"
 
