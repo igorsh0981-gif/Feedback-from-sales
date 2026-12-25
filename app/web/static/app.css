@@ -59,3 +59,6 @@ aside{overflow-y:auto}.usermenu{position:relative}.avatarbtn{border:0;padding:0;
 .histtable{white-space:normal}.histtable th{padding:8px 12px}.histtable td{padding:10px 12px;vertical-align:top}.histtable td:first-child{white-space:nowrap;width:1%}
 .wrapcell{word-break:break-word;min-width:90px;max-width:260px}
 @media(max-width:700px){.histhead{flex-wrap:wrap}.histcount{width:100%;padding-left:24px}}
+
+.autoclosed{margin-top:6px;font-size:12px;color:#2f6b3b;background:#eef6ee;border-radius:6px;padding:4px 8px;display:inline-block;max-width:100%}
+.autoclosebox{background:#eef6ee;border-left:3px solid #4f9a5c;border-radius:8px;padding:12px 14px;margin:6px 0 12px}.autoclosebox p{margin:6px 0 0}

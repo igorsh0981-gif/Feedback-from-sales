@@ -201,7 +201,7 @@ def issue_view(repo: Repo, rec: dict, msgs: list[dict], titles: dict[str, str], 
         "issue_id", "created_at", "updated_at", "type_ai", "type", "section", "operation", "platform", "device",
         "app_version", "priority_ai", "priority", "status", "title", "summary", "steps", "actual", "expected",
         "error_text", "reason_ai", "owner", "accepted_by", "accepted_at", "due", "due_set_by", "resolved_at",
-        "fix_version", "resolution", "reject_reason", "jira_key", "comment", "merged_into",
+        "fix_version", "resolution", "reject_reason", "jira_key", "comment", "merged_into", "close_note",
     )}
     view.update({
         "confidence": to_float(rec.get("confidence"), 0.0),

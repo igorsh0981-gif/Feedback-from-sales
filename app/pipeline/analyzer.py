@@ -342,7 +342,7 @@ class Analyzer:
                 res.new_issues += 1
                 res.new_ids.append(issue_id)
                 catalog = self._catalog()
-            elif outcome in ("signal", "context", "old_version"):
+            elif outcome in ("signal", "context", "old_version", "closed"):
                 res.signals += 1
             elif outcome == "noise":
                 res.filtered += len(ep.messages)

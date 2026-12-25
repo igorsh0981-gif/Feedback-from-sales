@@ -439,7 +439,7 @@ function rows() {
     return `<tr data-id="${attr(i.issue_id)}" tabindex="0" onclick="openDetail(${js(i.issue_id)})" onkeydown="if(event.key==='Enter'&&event.target===this)openDetail(${js(i.issue_id)})">
     <td class="authorcell"><b>${esc(r?.name || '—')}</b><small>${r?.username ? '@' + esc(r.username) : 'Username не указан'}</small>${i.reporters.length > 1 ? `<small>+ ${i.reporters.length - 1} ${plural(i.reporters.length - 1, 'участник', 'участника', 'участников')}</small>` : ''}</td>
     <td class="datecell">${showDate(i.created_at)} ${showTime(i.created_at)}<br><span class="badge platformbadge">${esc(i.platform || 'Не указана')}</span></td>
-    <td class="titlecell"><span class="id">${esc(i.issue_id)} · ${esc(i.section)}${i.operation ? ' / ' + esc(i.operation) : ''}</span><b>${esc(i.title)}</b><span class="small">${esc(i.app_version || 'версия не указана')} · ${esc(i.owner)} · ${i.participant_count} участн. / ${i.msg_count} сообщ.</span>${i.related.length ? `<div class="relatednotice">↶ ${i.related.map(r => `${esc(r.relation)}: ${esc(r.issue_id)}`).join(', ')}</div>` : ''}${S.view === 'На утверждение' && i.type_ai ? `<div class="small" style="margin-top:4px">Уверенность AI: ${Math.round(i.confidence * 100)}%</div>` : ''}</td>
+    <td class="titlecell"><span class="id">${esc(i.issue_id)} · ${esc(i.section)}${i.operation ? ' / ' + esc(i.operation) : ''}</span><b>${esc(i.title)}</b><span class="small">${esc(i.app_version || 'версия не указана')} · ${esc(i.owner)} · ${i.participant_count} участн. / ${i.msg_count} сообщ.</span>${i.close_note ? `<div class="autoclosed" title="${attr(i.close_note)}">✓ Закрыто ответом в чате${i.resolution ? ': ' + esc(i.resolution.length > 90 ? i.resolution.slice(0, 90) + '…' : i.resolution) : ''}</div>` : ''}${i.related.length ? `<div class="relatednotice">↶ ${i.related.map(r => `${esc(r.relation)}: ${esc(r.issue_id)}`).join(', ')}</div>` : ''}${S.view === 'На утверждение' && i.type_ai ? `<div class="small" style="margin-top:4px">Уверенность AI: ${Math.round(i.confidence * 100)}%</div>` : ''}</td>
     <td>${badge(i.type)}<div style="margin-top:7px">${statusBadge(i)}</div><div class="small ${i.priority === 'Критичный' ? 'critical' : ''}" style="margin-top:6px">${i.priority === 'Критичный' ? '● ' : ''}${esc(i.priority)}</div></td>
     <td>${sources(i)}</td>
     <td>${deadline(i)}</td>
@@ -556,7 +556,10 @@ function detailForm(d) {
   if (i.operation && !ops.includes(i.operation)) ops.unshift(i.operation);
   const statuses = o.statuses[i.type] || [];
   const isBug = i.type === 'Баг';
-  return `<div class="formgrid">
+  const auto = i.close_note ? `<div class="autoclosebox"><span class="ailabel">✓ ${esc(i.status.toUpperCase())} АВТОМАТИЧЕСКИ</span>
+    <p><b>Комментарий закрытия.</b> ${esc(i.resolution || '—')}</p><p class="small"><b>Причина закрытия:</b> ${esc(i.close_note)}</p>
+    ${admin ? '<p class="small">Если закрыто ошибочно — смените статус и сохраните: обращение вернётся в работу.</p>' : ''}</div>` : '';
+  return `${auto}<div class="formgrid">
     ${field('Тип обращения', `<select id="dtype" ${dis} onchange="onTypeChange()">${opts(o.types, i.type)}</select>`)}
     ${field('Приоритет', `<select id="dpriority" ${dis} onchange="onPriorityChange()">${opts(o.priorities, i.priority)}</select>`)}
     ${field('Статус', `<select id="dstatus" ${dis} onchange="syncResolution()">${opts(statuses, i.status)}</select>`)}

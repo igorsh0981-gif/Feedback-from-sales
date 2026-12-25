@@ -119,7 +119,7 @@ SCHEMA: dict[str, dict] = {
             "actual", "expected", "error_text", "reason_ai", "confidence", "owner", "accepted_by",
             "accepted_at", "due", "due_set_by", "resolved_at", "fix_version", "resolution", "reject_reason",
             "jira_key", "jira_text", "comment", "msg_count", "participant_count", "authors", "chats",
-            "merged_into", "screen_unverified",
+            "merged_into", "screen_unverified", "close_note",
         ],
     },
     "Links": {

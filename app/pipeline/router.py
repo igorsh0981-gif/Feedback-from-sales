@@ -15,6 +15,7 @@ from ..constants import (
 )
 from ..services import (
     audit,
+    auto_close_issue,
     ensure_operation,
     is_open,
     link_issues,
@@ -29,6 +30,7 @@ from .episodes import Episode
 
 AI = "AI"
 LOW_CONFIDENCE = 0.6
+AUTO_CLOSE_CONFIDENCE = 0.7
 
 
 def episode_platform(ep: Episode, analysis: Analysis, chat_default: str) -> str:
@@ -124,6 +126,14 @@ def apply_analysis(repo: Repo, ep: Episode, a: Analysis, chat_default: str = "")
 
     if a.kind == "context":
         target = match or (resolve_issue(repo, ep.reply_issue) if ep.reply_issue else None)
+        if target and a.closes_issue and is_open(target) and a.confidence >= AUTO_CLOSE_CONFIDENCE:
+            last = ep.messages[-1]
+            rec = auto_close_issue(repo, target["issue_id"], resolution=a.resolution, fix_version=a.fix_version,
+                                   chat_title=last.get("chat_title", ""), author=last.get("author_name", ""),
+                                   sent_at=last.get("sent_at", ""))
+            _set_messages(repo, ep, MSG_CONTEXT, f"Ответ о закрытии {target['issue_id']}: {rec.get('status')}. "
+                          + (a.reason or ""), target["issue_id"])
+            return "closed", target["issue_id"]
         if target and a.confidence >= 0.5:
             _set_messages(repo, ep, MSG_CONTEXT, a.reason or f"Уточнение к {target['issue_id']}", target["issue_id"])
             _touch(repo, target, platform)

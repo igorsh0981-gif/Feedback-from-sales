@@ -69,6 +69,9 @@ class Analysis:
     confidence: float = 0.0
     reason: str = ""
     parts: list[tuple[list[int], str]] = field(default_factory=list)
+    closes_issue: bool = False
+    resolution: str = ""
+    fix_version: str = ""
 
     @classmethod
     def from_dict(cls, d: dict) -> "Analysis":
@@ -99,6 +102,9 @@ class Analysis:
         except (TypeError, ValueError):
             a.confidence = 0.0
         a.reason = str(d.get("reason") or "").strip()[:1500]
+        a.closes_issue = bool(d.get("closes_issue")) and a.kind == "context"
+        a.resolution = str(d.get("resolution") or "").strip()[:600]
+        a.fix_version = str(d.get("fix_version") or "").strip()[:20]
         parts = d.get("parts") or []
         if isinstance(parts, list):
             for p in parts[:10]:
@@ -156,6 +162,7 @@ priority:
 - reason — 1–3 предложения по-русски: почему такой тип, приоритет и совпадение.
 - confidence — уверенность в kind и type от 0 до 1.
 - Контекст беседы до эпизода дан только для понимания; классифицируй сам эпизод.
+- closes_issue — true, только если эпизод сообщает, что обращение РЕШЕНО: представитель команды или банка пишет, что исправлено, платёж зачислен, вопрос решён, или даёт ответ на вопрос участника; либо автор подтверждает, что проблема ушла («заработало», «деньги пришли», «ishladi», «tushdi», «hal bo‘ldi»). Тогда kind=context, match_issue — закрываемое обращение, resolution — 1–2 предложения по-русски: что именно ответили в чате (решение, ответ), fix_version — версия исправления, если её назвали. НЕ ставь closes_issue при «проверим», «передали разработчикам», «в работе», «ждём», вопросах «а у вас заработало?» и при частичном решении («у меня заработало, а у коллеги нет»).
 - parts — если в эпизоде несколько РАЗНЫХ обращений (например, баг и отдельное пожелание) — в разных сообщениях или даже в одном сообщении, — перечисли их: для каждого обращения номера сообщений [#N] и короткую тему: [{"messages":[1,2],"topic":"карты не подтягиваются после регистрации"},{"messages":[3],"topic":"кнопка Конвертация на главном"}]. Если в одном сообщении две темы, укажи его номер в обеих группах. Уточнения и скриншоты относи к своему обращению. Если обращение одно — оставь parts пустым. Остальные поля тогда заполни по первой группе."""
 
 TOOL = {
@@ -183,6 +190,9 @@ TOOL = {
             "relation": {"type": "string", "enum": RELATIONS},
             "confidence": {"type": "number"},
             "reason": {"type": "string"},
+            "closes_issue": {"type": "boolean", "description": "Эпизод сообщает, что обращение match_issue решено/отвечено"},
+            "resolution": {"type": "string", "description": "Что ответили в чате о решении, по-русски; пусто, если closes_issue=false"},
+            "fix_version": {"type": "string", "description": "Версия исправления, если названа"},
             "parts": {"type": "array", "items": {"type": "object", "properties": {
                           "messages": {"type": "array", "items": {"type": "integer"}},
                           "topic": {"type": "string"}}, "required": ["messages", "topic"]},
@@ -332,6 +342,11 @@ UX_WORDS = ["неудобно", "непонятно", "мелк", "не найт
 REPEAT_WORDS = ["снова", "опять", "ещё раз", "повторно", "qayta", "yana", "ранее это исправляли", "уже исправляли"]
 
 
+CLOSE_WORDS = ["исправлен", "исправили", "решено", "решён", "решили", "заработал", "зачислен", "деньги пришли",
+               "ishladi", "tuzatildi", "hal bo", "tushdi"]
+NOT_CLOSE_WORDS = ["не заработал", "не исправ", "не решен", "не решён", "проверим", "передали", "в работе", "?"]
+
+
 def _tokens(text: str) -> set[str]:
     return {w for w in re.findall(r"[a-zа-яёўқғҳ']{4,}", text.lower())}
 
@@ -346,6 +361,13 @@ class HeuristicClassifier:
         a = Analysis(confidence=0.55)
         if not text.strip() and not ocr.strip():
             a.kind, a.reason = "review", "Нет текста для разбора"
+            return a
+        if ep.reply_issue and any(w in low for w in CLOSE_WORDS) and not any(w in low for w in NOT_CLOSE_WORDS):
+            a.kind, a.match_issue, a.relation, a.closes_issue = "context", ep.reply_issue, "same", True
+            a.resolution, a.confidence = text.strip()[:600], 0.8
+            m = re.search(r"\b(\d+\.\d+(?:\.\d+)?)\b", text)
+            a.fix_version = m.group(1) if m else ""
+            a.reason = f"Ответ в цепочке {ep.reply_issue}: в чате сообщили, что вопрос решён."
             return a
         if any(w in low for w in BUG_WORDS):
             a.type = "Баг"

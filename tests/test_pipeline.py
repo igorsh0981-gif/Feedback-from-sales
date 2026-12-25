@@ -274,3 +274,57 @@ async def test_one_message_with_two_topics_goes_to_both_issues():
     from app.services import message_action
     message_action(repo, msg["msg_id"], "reanalyze", "Админ")
     assert repo.get("Issues", "FP-002")["msg_count"] == "0" and not repo.get("Messages", msg["msg_id"])["also_issues"]
+
+
+CLOSE = {"kind": "context", "type": "Баг", "section": "Переводы", "priority": "Критичный", "title": "Ответ",
+         "match_issue": "FP-001", "relation": "same", "confidence": 0.9, "reason": "Сообщили о решении",
+         "closes_issue": True, "resolution": "Платёж зачислен получателю после повторной обработки", "fix_version": "4.2.1"}
+
+
+async def test_issue_closed_automatically_by_chat_answer():
+    from app.services import validate_and_save as save_issue
+    repo = await make_repo()
+    a = add_msg(repo, "Подтвердил перевод, деньги списались, а экран всё ещё загружается", author="u1", minutes_ago=60)
+    an = Analyzer(repo, ScriptedClassifier(BUG, CLOSE), pause_min=10)
+    await an.run("test")
+    assert repo.get("Issues", "FP-001")["status"] == "Новое"
+    add_msg(repo, "Исправили, платёж зачислен — проверьте", author="u7", minutes_ago=1, reply_to=a["message_id"])
+    await an.run("test", force=True)
+    issue = repo.get("Issues", "FP-001")
+    assert issue["status"] == "Закрыто" and issue["fix_version"] == "4.2.1" and issue["resolved_at"]
+    assert issue["resolution"].startswith("Платёж зачислен")
+    assert issue["close_note"].startswith("Закрыто автоматически ответом в чате")
+    assert any(x["field"] == "Основание закрытия" and x["actor"] == "AI" for x in repo.rows("Audit"))
+    # правка закрытого автоматически обращения не требует заново ответственного
+    save_issue(repo, "FP-001", {"comment": "ок"}, "Igor (1)")
+    # вернули в работу — основание автозакрытия снимается
+    rec = save_issue(repo, "FP-001", {"status": "В работе", "due": iso()[:10]}, "Igor (1)")
+    assert rec["status"] == "В работе" and rec["close_note"] == ""
+
+
+async def test_question_answer_and_unsure_reply_do_not_misclose():
+    repo = await make_repo()
+    a = add_msg(repo, "Какой лимит на перевод по номеру телефона?", author="u1", minutes_ago=60)
+    q = {"kind": "issue", "type": "Вопрос", "section": "Переводы", "priority": "Низкий", "title": "Лимит перевода",
+         "relation": "none", "confidence": 0.9, "reason": "Вопрос"}
+    unsure = {**CLOSE, "closes_issue": True, "confidence": 0.5}
+    answer = {**CLOSE, "type": "Вопрос", "resolution": "Лимит — 15 млн сум в сутки", "fix_version": ""}
+    an = Analyzer(repo, ScriptedClassifier(q, unsure, answer), pause_min=10)
+    await an.run("test")
+    add_msg(repo, "Вроде да", author="u5", minutes_ago=30, reply_to=a["message_id"])
+    await an.run("test", force=True)
+    assert repo.get("Issues", "FP-001")["status"] == "Новое"  # низкая уверенность — не закрываем
+    add_msg(repo, "Лимит 15 млн в сутки", author="u7", minutes_ago=1, reply_to=a["message_id"])
+    await an.run("test", force=True)
+    rec = repo.get("Issues", "FP-001")
+    assert rec["status"] == "Отвечено" and rec["resolution"] == "Лимит — 15 млн сум в сутки" and not rec["resolved_at"]
+
+
+async def test_heuristic_detects_closing_reply():
+    from app.pipeline.classifier import EpisodeInput, EpisodeMessage
+    clf = HeuristicClassifier()
+    ep = EpisodeInput("e", "Чат", "", [EpisodeMessage("Участник 2", iso(), "Исправили в 4.2.1, деньги зачислены")], reply_issue="FP-003")
+    a = await clf.classify(ep)
+    assert a.kind == "context" and a.closes_issue and a.match_issue == "FP-003" and a.fix_version == "4.2.1"
+    ep.messages[0].text = "Передали разработчикам, проверим"
+    assert not (await clf.classify(ep)).closes_issue

@@ -18,6 +18,7 @@ from .constants import (
     PRIORITIES,
     PRIORITY_RANK,
     REL_MERGED,
+    DONE_STATUSES,
     RESOLVED_STATUSES,
     SECTIONS,
     STATUSES,
@@ -26,7 +27,7 @@ from .constants import (
     UNKNOWN_OPERATION,
 )
 from .storage.repo import Repo
-from .util import add_working_days, iso, join_list, parse_date, today
+from .util import add_working_days, iso, join_list, parse_date, parse_dt, today
 
 EDITABLE_FIELDS = [
     "type", "priority", "status", "owner", "section", "operation", "platform", "device", "app_version",
@@ -40,11 +41,35 @@ FIELD_NAMES = {
     "error_text": "Текст ошибки", "due": "Срок", "resolved_at": "Дата устранения", "fix_version": "Версия исправления",
     "resolution": "Результат", "reject_reason": "Причина отклонения", "comment": "Комментарий",
     "jira_key": "Ключ Jira", "jira_text": "Текст задачи", "accepted_by": "Принял", "accepted_at": "Дата принятия",
-    "due_set_by": "Срок поставил", "merged_into": "Объединено с",
+    "due_set_by": "Срок поставил", "merged_into": "Объединено с", "close_note": "Основание закрытия",
     "state": "Состояние", "issue_id": "Обращение", "active": "Активен", "default_platform": "Платформа по умолчанию",
     "value": "Значение",
 }
 ACCEPT_STATUS = {"Баг": "Принято", "Пожелание": "Оценка", "UX": "Оценка", "Вопрос": "Новое"}
+CLOSE_STATUS = {"Баг": "Закрыто", "Пожелание": "Реализовано", "UX": "Реализовано", "Вопрос": "Отвечено"}
+AUTO_CLOSE_PREFIX = "Закрыто автоматически ответом в чате"
+
+
+def auto_close_issue(repo: Repo, issue_id: str, *, resolution: str, fix_version: str, chat_title: str,
+                     author: str, sent_at: str, actor: str = "AI") -> dict:
+    """Закрытие по ответу в чате: статус по типу, комментарий закрытия и основание «закрыто автоматически»."""
+    rec = repo.get("Issues", issue_id) or {}
+    when = parse_dt(sent_at) or parse_dt(iso())
+    note = (f"{AUTO_CLOSE_PREFIX}" + (f" «{chat_title}»" if chat_title else "")
+            + (f" · {author}" if author else "") + f" · {when.strftime('%d.%m.%Y %H:%M')}")
+    changes = {
+        "status": CLOSE_STATUS.get(rec.get("type", ""), "Закрыто"),
+        "resolution": resolution or "В чате сообщили, что вопрос решён.",
+        "close_note": note,
+        "updated_at": iso(),
+    }
+    if changes["status"] != "Отвечено":
+        changes["resolved_at"] = when.date().isoformat()
+        if fix_version and not rec.get("fix_version"):
+            changes["fix_version"] = fix_version
+    old = repo.update("Issues", issue_id, changes)
+    audit_changes(repo, actor, issue_id, old, repo.get("Issues", issue_id))
+    return repo.get("Issues", issue_id)
 
 
 class ValidationError(Exception):
@@ -252,11 +277,12 @@ def validate_and_save(repo: Repo, issue_id: str, data: dict, actor: str, accept:
             errors.append("Укажите дату устранения")
         elif resolved > today():
             errors.append("Дата устранения не может быть в будущем")
-        if t in {"Баг", "Пожелание", "UX"} and not new.get("fix_version"):
+        closing = status != rec.get("status")  # при правке уже закрытого (в т.ч. автоматически) не требуем заново
+        if t in {"Баг", "Пожелание", "UX"} and not new.get("fix_version") and closing:
             errors.append("Укажите версию исправления")
         if not new.get("resolution", "").strip():
             errors.append("Опишите результат")
-        if new.get("owner") in ("", NO_OWNER):
+        if new.get("owner") in ("", NO_OWNER) and closing:
             errors.append("Назначьте ответственного")
     if status == "Отклонено" and not new.get("reject_reason", "").strip():
         errors.append("Укажите причину отклонения")
@@ -268,6 +294,8 @@ def validate_and_save(repo: Repo, issue_id: str, data: dict, actor: str, accept:
     if status not in RESOLVED_STATUSES and rec.get("status") in RESOLVED_STATUSES and status != rec.get("status"):
         # Вернули в работу — дата и результат устранения остаются в журнале, в карточке очищаются.
         new["resolved_at"] = ""
+    if status not in DONE_STATUSES and rec.get("close_note"):
+        new["close_note"] = ""  # вернули в работу — основание автозакрытия больше не действует
     changes = {k: v for k, v in new.items() if rec.get(k, "") != v}
     if not changes:
         return rec
